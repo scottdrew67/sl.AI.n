@@ -33,6 +33,9 @@ const COLUMNS := [
 
 # A random ID per game launch, so you can tell different testers apart.
 var session_id: String = ""
+# Set to false to stop writing rows. The tests do this so they don't put fake
+# purchases into the real playtest spreadsheet.
+var enabled: bool = true
 
 
 func _ready() -> void:
@@ -44,6 +47,8 @@ func _ready() -> void:
 ## Example: Analytics.log_event("reward", {"floor": 2, "detail": "rest"})
 ## Creates the file with a header row the first time.
 func log_event(event: String, values: Dictionary = {}) -> void:
+	if not enabled:
+		return
 	var row: Dictionary = values.duplicate()
 	row["session_id"] = session_id
 	row["timestamp"] = Time.get_datetime_string_from_system()

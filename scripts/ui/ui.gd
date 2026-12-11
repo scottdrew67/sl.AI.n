@@ -119,6 +119,25 @@ static func bar(max_value: float, value: float, fill: Color) -> ProgressBar:
 	return b
 
 
+## "Floor N cleared" plus that floor's story note (GameData.FLOOR_NOTES).
+## The shop and the treasure room both open with this, so the story moves on
+## after every floor.
+static func floor_header(box: VBoxContainer, n: int) -> void:
+	box.add_child(label("Floor %d cleared" % n, 40, GOLD, true))
+	var i: int = clampi(n - 1, 0, GameData.FLOOR_NOTES.size() - 1)
+	var note := panel(Color(0, 0, 0, 0.3), PAPER.darkened(0.5), 1)
+	note.add_child(label(GameData.FLOOR_NOTES[i], 22, PAPER, true))
+	box.add_child(note)
+
+
+## A tall button whose text wraps, used for shop items and treasure chests.
+static func card_button(text: String, width: int, height: int) -> Button:
+	var b := button(text, 17, width)
+	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	b.custom_minimum_size.y = height
+	return b
+
+
 ## Deletes all children of a node (used to redraw the enemy cards).
 static func clear(node: Node) -> void:
 	for c in node.get_children():

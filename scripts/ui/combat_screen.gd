@@ -8,8 +8,9 @@ extends Control
 #
 # HOW A FIGHT WORKS
 #   1. _ready() gets this floor's enemies from GameState and builds the screen.
-#   2. PLAYER TURN: the player clicks an action button (or presses 1-7).
-#      _on_action() does it. Every action ends the turn EXCEPT Hyperbole.
+#   2. PLAYER TURN: the player clicks an action button (or presses 1-9).
+#      _on_action() does it. Every action ends the turn EXCEPT Hyperbole
+#      and drinking a potion.
 #   3. ENEMY TURN: _enemy_turn() makes each living enemy do the move shown
 #      on its card ("Next: ..."), via _enemy_act().
 #   4. The player gets Ink back, enemies pick new moves, back to step 2.
@@ -20,7 +21,9 @@ extends Control
 #   - Shoot, Alliteration and Recite hit your TARGET (click a card to pick it).
 #   - Damage types (melee/ranged/literature) are multiplied by the enemy's
 #     resistances from game_data.gd.
-#   - Block soaks up damage before HP, and resets every turn.
+#   - Block soaks up damage before HP. At the start of every turn it resets
+#     to the player's armour (bought in the shop, found in treasure rooms).
+#   - Only spells in the player's dictionary (GameState.spells) get buttons.
 #
 # THIS FILE IS SPLIT INTO SECTIONS (Ctrl+F the names):
 #   setup, drawing, input, player actions, enemy turn, end of fight
@@ -37,6 +40,21 @@ signal lost
 # The pop-up used by the Recite spell (see typing_challenge.gd).
 const TypingChallenge := preload("res://scripts/ui/typing_challenge.gd")
 
+# ---- Pixel-art sprites (assets/sprites). Sheets are one row of equal frames;
+# the number after each sheet is its frame count, used by _sprite().
+const LIBRARIAN := preload("res://assets/sprites/librarian.png")
+const INK_ARROW := preload("res://assets/sprites/ink_arrow.png")          # points right
+const QUILL_BLADE := preload("res://assets/sprites/quill_blade.png")      # points up, grip at bottom
+const PALINDROME_WAVE := preload("res://assets/sprites/palindrome_wave.png")
+const ALLITERATION_GLYPH := preload("res://assets/sprites/alliteration_glyph.png")  # 4 frames
+const BOOKMARK_SHIELD := preload("res://assets/sprites/bookmark_shield.png")        # 4 frames
+const HYPERBOLE_BURST := preload("res://assets/sprites/hyperbole_burst.png")        # 6 frames
+const RECITE_BLAST := preload("res://assets/sprites/recite_blast.png")              # 6 frames
+const INK_HIT := preload("res://assets/sprites/ink_hit.png")                        # 5 frames
+const GLITCH_HIT := preload("res://assets/sprites/glitch_hit.png")                  # 5 frames
+# Sprites are drawn this many times their pixel size (48 px art -> 96 px on screen).
+const PX := 2.0
+
 # ---- Player balance numbers: change these to make the player stronger/weaker.
 # (Spell Ink costs are in game_data.gd -> SPELLS.)
 const STRIKE_DMG := 10
@@ -48,13 +66,22 @@ const ALLITERATION_DMG := 4
 const RECITE_DMG := 30
 const HYPERBOLE_HP_COST := 4
 
-# Every button, in order. The number keys 1-7 follow this order.
-# A new spell needs its id added here AND a branch in _on_action().
-const ACTIONS := ["strike", "shoot", "bookmark", "hyperbole", "alliteration", "palindrome", "recite"]
+# The action menu, Pokémon style: the main menu shows these tabs in this
+# order, and each tab opens a row of its actions plus Back. The Dictionary
+# tab holds the spells the player knows (GameState.spells).
+# A new spell needs an entry in GameData.SPELLS AND a branch in _on_action().
+const MENU_ORDER := ["attack", "dictionary", "bag"]
+const MENU_NAMES := {"attack": "Attack", "dictionary": "Dictionary", "bag": "Bag"}
+const ATTACK_ACTIONS := ["strike", "shoot", "bookmark"]
+const BAG_ACTIONS := ["potion"]
 
 # ---- Fight state: reset for every new floor ----
 # The enemies in this fight (Enemy objects). Index 0 is the FRONT (leftmost).
 var enemies: Array = []
+# Tab name -> its action ids, in button order. Built in _ready().
+var menus: Dictionary = {}
+# The open tab, or "" for the main menu. The number keys pick within it.
+var current_menu: String = ""
 # Which enemy the player has clicked (an index into enemies).
 var target: int = 0
 var turn: int = 1
@@ -62,6 +89,9 @@ var turn: int = 1
 # disabled while busy so the player can't act twice.
 var busy: bool = false
 var finished_fight: bool = false
+# The player's sprite. Lives in the player panel, so it survives _refresh()
+# rebuilding the enemy cards, which makes it safe to animate.
+var portrait: TextureRect
 # Ink is the mana for spells. It resets to START_INK each fight.
 var ink: int = 0
 var block: int = 0
@@ -86,7 +116,9 @@ var ink_bar: ProgressBar
 var ink_text: Label
 var status_text: Label
 var turn_label: Label
-var buttons: Dictionary = {}
+var buttons: Dictionary = {}    # action id -> its Button
+var tabs: Dictionary = {}       # tab name -> its Button on the main menu
+var menu_rows: Dictionary = {}  # "" (main menu) or tab name -> its row of buttons
 
 
 # ------------------------------------------------------------------ setup
@@ -96,7 +128,9 @@ var buttons: Dictionary = {}
 func _ready() -> void:
 	start_msec = Time.get_ticks_msec()
 	enemies = GameState.build_enemies(GameState.floor_num)
+	menus = {"attack": ATTACK_ACTIONS, "dictionary": GameState.spells, "bag": BAG_ACTIONS}
 	ink = GameState.START_INK
+	block = GameState.armour
 	_build_ui()
 	for e in enemies:
 		e.choose_intent()
@@ -108,14 +142,14 @@ func _ready() -> void:
 		var data: Dictionary = GameData.boss_for_floor(n)
 		_log("[color=#%s][b]%s[/b]: \"%s\"[/color]" % [boss.color.to_html(false), boss.display_name, data["intro"]])
 	if n == 1:
-		_log("Click an enemy to target it. Hover over an action to see what it does.")
+		_log("Click an enemy to target it. Pick Attack, Dictionary or Bag, then an action (Esc goes back). Hover over an action to see what it does.")
 		_log("Strike only reaches the enemy at the front. Spells cost Ink, and you get %d Ink back each turn." % GameState.INK_PER_TURN)
 	_refresh()
 
 
 ## Builds the whole screen in code. Layout, top to bottom:
 ##   top bar (floor + turn) / player panel + enemy cards / action buttons / combat log
-## To use real art, replace the two ColorRects marked "grey-box placeholder".
+## Enemies still use a grey-box ColorRect: replace the one marked "grey-box placeholder".
 func _build_ui() -> void:
 	var margin := MarginContainer.new()
 	for side in ["left", "right", "top", "bottom"]:
@@ -148,9 +182,11 @@ func _build_ui() -> void:
 	pbox.add_theme_constant_override("separation", 8)
 	player.add_child(pbox)
 	pbox.add_child(UI.label("THE LIBRARIAN", 22, UI.PAPER))
-	var portrait := ColorRect.new()  # grey-box placeholder for the player sprite
-	portrait.color = UI.INK.darkened(0.3)
-	portrait.custom_minimum_size = Vector2(96, 96)
+	portrait = TextureRect.new()
+	portrait.texture = LIBRARIAN
+	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	portrait.custom_minimum_size = Vector2(LIBRARIAN.get_size()) * PX
 	pbox.add_child(UI.centered(portrait))
 	hp_text = UI.label("", 18)
 	pbox.add_child(hp_text)
@@ -170,25 +206,31 @@ func _build_ui() -> void:
 	enemy_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	middle.add_child(enemy_row)
 
-	# Actions: basic moves on one row, spells on the next
-	var basic_row := HBoxContainer.new()
-	var spell_row := HBoxContainer.new()
-	for row in [basic_row, spell_row]:
-		row.alignment = BoxContainer.ALIGNMENT_CENTER
-		row.add_theme_constant_override("separation", 10)
-		root.add_child(row)
-	basic_row.add_child(UI.nowrap(UI.label("Actions", 16, UI.MUTED)))
-	spell_row.add_child(UI.nowrap(UI.label("Spells ", 16, UI.MUTED)))
-	for i in ACTIONS.size():
-		var id: String = ACTIONS[i]
-		var b := UI.button("%d  %s" % [i + 1, _action_label(id)], 18, 170)
-		b.tooltip_text = _action_tooltip(id)
-		b.pressed.connect(_on_action.bind(id))
-		if GameData.SPELLS.has(id):
-			spell_row.add_child(b)
-		else:
-			basic_row.add_child(b)
-		buttons[id] = b
+	# Action menu, Pokémon style. One row per menu, only one visible at a time
+	# (_show_menu() switches): the main menu's tabs, then each tab's actions + Back.
+	# Button text is set by _refresh(), since the potion count changes.
+	var main_row := _menu_row(root)
+	main_row.add_child(UI.nowrap(UI.label("What will you do?", 18, UI.MUTED)))
+	for m in MENU_ORDER:
+		var tab := UI.button("", 20, 190)
+		tab.pressed.connect(_show_menu.bind(m))
+		main_row.add_child(tab)
+		tabs[m] = tab
+	menu_rows[""] = main_row
+	for m in MENU_ORDER:
+		var row := _menu_row(root)
+		row.add_child(UI.nowrap(UI.label(MENU_NAMES[m], 18, UI.GOLD)))
+		for id in menus[m]:
+			var b := UI.button("", 18, 170)
+			b.tooltip_text = _action_tooltip(id)
+			b.pressed.connect(_on_action.bind(id))
+			row.add_child(b)
+			buttons[id] = b
+		var back := UI.button("Back (Esc)", 18, 130)
+		back.pressed.connect(_show_menu.bind(""))
+		row.add_child(back)
+		menu_rows[m] = row
+	_show_menu("")
 
 	# Combat log
 	var log_panel := UI.panel(Color(0, 0, 0, 0.35))
@@ -203,12 +245,36 @@ func _build_ui() -> void:
 	root.add_child(log_panel)
 
 
+## One centred row of menu buttons, added to the screen.
+func _menu_row(parent: Control) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 10)
+	parent.add_child(row)
+	return row
+
+
+## Shows one menu: "" is the main menu (the tabs), otherwise a tab's name.
+func _show_menu(m: String) -> void:
+	current_menu = m
+	for key in menu_rows:
+		menu_rows[key].visible = key == m
+
+
+## The text on each tab, e.g. "Bag (3)".
+func _tab_label(m: String) -> String:
+	if m == "bag":
+		return "Bag (%d)" % GameState.potions
+	return MENU_NAMES[m]
+
+
 ## The text on each action button, e.g. "Palindrome (3 Ink)".
 func _action_label(id: String) -> String:
 	match id:
 		"strike": return "Strike"
 		"shoot": return "Shoot"
 		"bookmark": return "Bookmark"
+		"potion": return "Potion (%d)" % GameState.potions
 	var spell: Dictionary = GameData.SPELLS[id]
 	return "%s (%d Ink)" % [spell["name"], int(spell["cost"])]
 
@@ -217,9 +283,10 @@ func _action_label(id: String) -> String:
 ## literary device explanation (serious game element).
 func _action_tooltip(id: String) -> String:
 	match id:
-		"strike": return "Melee: %d damage to the enemy at the front." % STRIKE_DMG
-		"shoot": return "Ranged: %d damage to your target." % SHOOT_DMG
+		"strike": return "Sword (melee): %d damage to the enemy at the front." % STRIKE_DMG
+		"shoot": return "Bow (ranged): %d damage to your target." % SHOOT_DMG
 		"bookmark": return "Defend: block %d damage this turn and regain %d Ink." % [BOOKMARK_BLOCK, BOOKMARK_INK]
+		"potion": return "Drink a health potion: heal %d HP. Doesn't end your turn. Buy them in the shop." % int(GameData.SHOP_ITEMS["potion"]["value"])
 	var spell: Dictionary = GameData.SPELLS[id]
 	return "%s\n\n%s" % [spell["effect"], spell["device"]]
 
@@ -260,10 +327,99 @@ func _refresh() -> void:
 	for i in enemies.size():
 		enemy_row.add_child(_enemy_card(enemies[i], i, i == front))
 
+	for m in tabs:
+		tabs[m].text = "%d  %s" % [MENU_ORDER.find(m) + 1, _tab_label(m)]
+		tabs[m].disabled = busy or finished_fight
 	for id in buttons:
 		var b: Button = buttons[id]
+		var menu: Array = menus[_menu_of(id)]
+		b.text = "%d  %s" % [menu.find(id) + 1, _action_label(id)]
 		var can_afford: bool = ink >= _cost(id)
-		b.disabled = busy or finished_fight or not can_afford or (id == "hyperbole" and hyperbole)
+		var usable: bool = true
+		if id == "hyperbole":
+			usable = not hyperbole
+		elif id == "potion":
+			usable = GameState.potions > 0 and GameState.hp < GameState.max_hp
+		b.disabled = busy or finished_fight or not can_afford or not usable
+
+
+# -------------------------------------------------------------- animations
+## Impact pulse. Uses scale, not position: containers own their children's
+## position and would snap it back. Always returns to scale 1, so overlapping
+## calls can't leave it stuck mid-pulse.
+func _shake(node: Control) -> void:
+	node.pivot_offset = node.size / 2.0  # pulse from the centre, not the top-left corner
+	var t := create_tween()
+	t.tween_property(node, "scale", Vector2(1.15, 1.15), 0.05)
+	t.tween_property(node, "scale", Vector2(0.85, 0.85), 0.05)
+	t.tween_property(node, "scale", Vector2.ONE, 0.08)
+
+## Tints a Control, then fades back to normal. Values above 1 brighten (a glow).
+func _flash(node: Control, color: Color) -> void:
+	node.modulate = color
+	create_tween().tween_property(node, "modulate", Color.WHITE, 0.3)
+
+## A number that floats up over a Control and fades out. It is parented to this
+## screen, so it survives _refresh() rebuilding the enemy cards.
+func _damage_popup(text: String, over: Control, color: Color) -> void:
+	var popup := UI.nowrap(UI.label(text, 26, color))
+	add_child(popup)
+	# Small random x offset so multi-hit spells don't stack numbers on one spot.
+	popup.position = over.global_position - global_position + Vector2(over.size.x / 2.0 - 10 + randf_range(-24, 24), -10)
+	var t := create_tween().set_parallel()
+	t.tween_property(popup, "position:y", popup.position.y - 50, 0.7)
+	t.tween_property(popup, "modulate:a", 0.0, 0.7)
+	t.chain().tween_callback(popup.queue_free)
+
+## The centre of a Control in this screen's coordinates (where sprites are placed).
+func _center_of(c: Control) -> Vector2:
+	return c.global_position - global_position + c.size / 2.0
+
+## An enemy's card. Its index matches the enemies array because _refresh() adds
+## cards in order. Cards are only rebuilt by _refresh(), which player actions
+## don't call until all their animations have finished.
+func _card(e: Enemy) -> Control:
+	return enemy_row.get_child(enemies.find(e))
+
+## Puts a sprite on top of the combat screen, centred on a point. For a sheet
+## (frames > 1) it shows the first frame; use _animate_frames() to play it.
+## The caller frees it (or uses _burst(), which does).
+func _sprite(tex: Texture2D, center: Vector2, frames: int = 1) -> TextureRect:
+	var atlas := AtlasTexture.new()
+	atlas.atlas = tex
+	atlas.region = Rect2(0, 0, tex.get_width() / frames, tex.get_height())
+	var s := TextureRect.new()
+	s.texture = atlas
+	s.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	s.stretch_mode = TextureRect.STRETCH_SCALE
+	s.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	s.size = atlas.region.size * PX
+	s.pivot_offset = s.size / 2.0
+	s.position = center - s.pivot_offset
+	add_child(s)
+	return s
+
+## Steps a sheet sprite through all its frames in `duration` seconds, `loops` times.
+func _animate_frames(s: TextureRect, frames: int, duration: float, loops: int = 1) -> Tween:
+	var atlas: AtlasTexture = s.texture
+	var fw: float = atlas.region.size.x
+	var fh: float = atlas.region.size.y
+	var t := create_tween().set_loops(loops)
+	t.tween_method(func(f: float): atlas.region = Rect2(mini(int(f), frames - 1) * fw, 0, fw, fh), 0.0, float(frames), duration)
+	return t
+
+## Plays a sheet once at a point, then removes it. Call it without await to let
+## it play in the background, or await it to wait until it ends.
+func _burst(tex: Texture2D, frames: int, center: Vector2, duration: float) -> void:
+	var s := _sprite(tex, center, frames)
+	await _animate_frames(s, frames, duration).finished
+	s.queue_free()
+
+## Slides a sprite so its centre ends on `to`. Await it to wait until it arrives.
+func _move(s: TextureRect, to: Vector2, duration: float) -> void:
+	var t := create_tween()
+	t.tween_property(s, "position", to - s.pivot_offset, duration)
+	await t.finished
 
 
 ## Builds one enemy's card: name, placeholder box, HP bar, resistances,
@@ -352,16 +508,36 @@ func _on_card_input(event: InputEvent, index: int) -> void:
 			call_deferred("_refresh")
 
 
-## Keyboard shortcuts: 1-7 press the action buttons in order.
+## The tab an action lives in, e.g. "strike" -> "attack".
+func _menu_of(id: String) -> String:
+	for m in menus:
+		if menus[m].has(id):
+			return m
+	return ""
+
+
+## Keyboard shortcuts, matching the numbers on the buttons: on the main menu
+## 1-3 open a tab; inside a tab they press its buttons. Esc/Backspace go back.
+## Greyed-out buttons can't be pressed by key either.
 func _unhandled_key_input(event: InputEvent) -> void:
 	if busy or finished_fight:
 		return
 	var key := event as InputEventKey
-	if key and key.pressed and not key.echo:
-		var n: int = key.keycode - KEY_1
-		if n >= 0 and n < ACTIONS.size():
-			_on_action(ACTIONS[n])
-			get_viewport().set_input_as_handled()
+	if not key or not key.pressed or key.echo:
+		return
+	if key.keycode == KEY_ESCAPE or key.keycode == KEY_BACKSPACE:
+		_show_menu("")
+		get_viewport().set_input_as_handled()
+		return
+	var n: int = key.keycode - KEY_1
+	var options: Array = MENU_ORDER if current_menu == "" else menus[current_menu]
+	if n < 0 or n >= options.size():
+		return
+	if current_menu == "":
+		_show_menu(options[n])
+	elif not buttons[options[n]].disabled:
+		_on_action(options[n])
+	get_viewport().set_input_as_handled()
 
 
 ## If the target died, move the target to the front enemy.
@@ -388,12 +564,16 @@ func _all_dead() -> bool:
 
 # ------------------------------------------------------------------ player actions
 
-## THE PLAYER'S TURN. Called when an action button (or key 1-7) is pressed.
+## THE PLAYER'S TURN. Called when an action button (or key 1-9) is pressed.
 ## Pays the Ink cost, explains the spell the first time, then does the action.
 ## Each branch of "match id" is one action. To add a spell, copy a branch.
 func _on_action(id: String) -> void:
 	if busy or finished_fight:
 		return
+	if id == "potion":
+		_show_menu("")
+		_drink_potion()
+		return  # free action: the turn continues
 	var cost: int = _cost(id)
 	if ink < cost:
 		_log("[color=#%s]Not enough Ink.[/color]" % UI.MUTED.to_html(false))
@@ -403,32 +583,76 @@ func _on_action(id: String) -> void:
 		stats["spells_cast"] += 1
 		_explain_spell(id)
 
+	# Lock input while the animation plays. The enemy turn (or Hyperbole) unlocks
+	# it again. Buttons are disabled directly rather than via _refresh(), because
+	# _refresh() rebuilds the enemy cards and the animations need their positions.
+	# Back to the main menu, like Pokémon, ready for the next turn.
+	busy = true
+	for b in buttons.values() + tabs.values():
+		b.disabled = true
+	_show_menu("")
+	_shake(portrait)
+
+	# Each branch plays its animation and deals damage when the effect lands.
+	# The enemy is picked at the start, so clicking another card mid-animation
+	# doesn't redirect a spell that is already flying.
 	match id:
-		# Melee: always the front enemy.
+		# Melee: always the front enemy. The quill-blade swings across its card.
 		"strike":
-			_hit(enemies[_front()], STRIKE_DMG + GameState.damage_bonus, "melee", _take_hyperbole(), "Strike")
-		# Ranged: whichever enemy is targeted.
+			var e: Enemy = enemies[_front()]
+			var mult: float = _take_hyperbole()
+			var grip: Vector2 = _center_of(_card(e)) + Vector2(0, 40)
+			var blade := _sprite(QUILL_BLADE, grip)
+			blade.pivot_offset = Vector2(blade.size.x / 2.0, blade.size.y)  # swing around the grip
+			blade.position = grip - blade.pivot_offset
+			blade.rotation = -1.2
+			var swing := create_tween()
+			swing.tween_property(blade, "rotation", 1.2, 0.2).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+			await swing.finished
+			blade.queue_free()
+			_hit(e, STRIKE_DMG + GameState.damage_bonus, "melee", mult, "Strike")
+		# Ranged: an ink arrow flies to whichever enemy is targeted.
 		"shoot":
-			_hit(enemies[target], SHOOT_DMG + GameState.damage_bonus, "ranged", _take_hyperbole(), "Shoot")
-		# Defend: block this turn and get some Ink back.
+			var e: Enemy = enemies[target]
+			var from := _center_of(portrait)
+			var to := _center_of(_card(e))
+			var arrow := _sprite(INK_ARROW, from)
+			arrow.rotation = (to - from).angle()  # the art points right, so this aims it
+			await _move(arrow, to, 0.25)
+			arrow.queue_free()
+			_hit(e, SHOOT_DMG + GameState.damage_bonus, "ranged", _take_hyperbole(), "Shoot")
+		# Defend: block this turn and get some Ink back. A bookmark shield shimmers.
 		"bookmark":
 			block += BOOKMARK_BLOCK
 			ink = mini(GameState.max_ink, ink + BOOKMARK_INK)
 			_log("You mark your place and brace. Block %d, +%d Ink." % [BOOKMARK_BLOCK, BOOKMARK_INK])
+			_flash(portrait, Color(2, 2, 2))  # white glow: bracing
+			await _burst(BOOKMARK_SHIELD, 4, _center_of(portrait), 0.5)
 		# Free action: doubles the next attack, costs a little HP.
 		"hyperbole":
 			hyperbole = true
 			GameState.hp = maxi(1, GameState.hp - HYPERBOLE_HP_COST)
 			_log("You exaggerate wildly. Your next attack will be TWICE as strong. (-%d HP)" % HYPERBOLE_HP_COST)
+			_flash(portrait, Color(2.5, 2, 0.6))  # gold glow: powered up
+			await _burst(HYPERBOLE_BURST, 6, _center_of(portrait), 0.45)
+			busy = false
 			_refresh()
 			return  # free action: the turn continues
-		# Three hits on the target, like three words starting with the same sound.
+		# Three spinning letters fly at the target, like three words starting with the same sound.
 		"alliteration":
+			var e: Enemy = enemies[target]
 			var mult: float = _take_hyperbole()
 			var dmg: int = ALLITERATION_DMG + int(GameState.damage_bonus * 0.5)
 			for _i in 3:
-				_hit(enemies[target], dmg, "literature", mult, "Alliteration")
-		# Hits back-to-front, then front-to-back: the same both ways, like a palindrome.
+				if not e.is_alive():
+					break
+				var glyph := _sprite(ALLITERATION_GLYPH, _center_of(portrait), 4)
+				_animate_frames(glyph, 4, 0.12, 2)
+				await _move(glyph, _center_of(_card(e)), 0.24)
+				glyph.queue_free()
+				_hit(e, dmg, "literature", mult, "Alliteration")
+		# One ink wave sweeps back-to-front, then front-to-back: the same both ways,
+		# like a palindrome. The art is mirror-symmetrical, so it never needs flipping.
 		"palindrome":
 			var mult: float = _take_hyperbole()
 			var dmg: int = PALINDROME_DMG + int(GameState.damage_bonus * 0.5)
@@ -437,13 +661,33 @@ func _on_action(id: String) -> void:
 				order.append(i)
 			for i in enemies.size():
 				order.append(i)
+			var wave := _sprite(PALINDROME_WAVE, _center_of(portrait))
 			for i in order:
+				if not enemies[i].is_alive():
+					continue
+				await _move(wave, _center_of(_card(enemies[i])), 0.18)
 				_hit(enemies[i], dmg, "literature", mult, "Palindrome")
+			wave.queue_free()
 		# Opens the typing challenge; the turn ends when it closes.
 		"recite":
 			_start_recite()
 			return  # the typing challenge ends the turn when it closes
 	_after_player_action()
+
+
+## Free action: drinks a health potion from the bag (GameState.potions).
+## Heals up to the potion's value without going over max HP.
+func _drink_potion() -> void:
+	if GameState.potions <= 0 or GameState.hp >= GameState.max_hp:
+		return
+	GameState.potions -= 1
+	var heal: int = mini(GameState.max_hp - GameState.hp, int(GameData.SHOP_ITEMS["potion"]["value"]))
+	GameState.hp += heal
+	_log("[color=#%s]You drink a health potion: +%d HP.[/color]" % [UI.GOOD.to_html(false), heal])
+	_shake(portrait)
+	_flash(portrait, Color(1, 2.5, 1))  # green glow: healed
+	_damage_popup("+%d" % heal, portrait, UI.GOOD)
+	_refresh()
 
 
 ## Returns 2.0 if Hyperbole is active (and uses it up), otherwise 1.0.
@@ -491,6 +735,11 @@ func _hit(e: Enemy, base: int, damage_type: String, mult: float, source: String)
 		note += " [color=#%s](%d blocked)[/color]" % [UI.MUTED.to_html(false), absorbed]
 	_log("%s hits %s for %d.%s" % [source, e.display_name, dmg, note])
 
+	# Every player hit: an ink splatter on the enemy's card and a floating number.
+	var card := _card(e)
+	_burst(INK_HIT, 5, _center_of(card), 0.3)
+	_damage_popup(str(dmg), card, UI.GOOD)
+
 	if not e.is_alive():
 		if e.is_boss:
 			var data: Dictionary = GameData.boss_for_floor(GameState.floor_num)
@@ -515,7 +764,7 @@ func _start_recite() -> void:
 ## Called when the typing pop-up closes. accuracy is 0.0-1.0; damage scales
 ## with it, and 98%+ is a "perfect recital" with a 25% bonus.
 func _on_recite_done(accuracy: float, quote: Dictionary) -> void:
-	busy = false
+	# busy stays true through the blast; the enemy turn unlocks input afterwards.
 	stats["recite_attempts"] += 1
 	stats["recite_total"] += accuracy
 	var dmg: float = float(RECITE_DMG + GameState.damage_bonus) * accuracy
@@ -525,7 +774,11 @@ func _on_recite_done(accuracy: float, quote: Dictionary) -> void:
 	elif accuracy < 0.3:
 		_log("You stumble over the words.")
 	_log("[i]\"%s\"[/i]  %s. Accuracy %d%%." % [quote["line"], quote["source"], int(round(accuracy * 100.0))])
-	_hit(enemies[target], int(round(dmg)), "literature", _take_hyperbole(), "Recite")
+	# The book bursts open over the target; damage lands as the pages fly out.
+	var e: Enemy = enemies[target]
+	_burst(RECITE_BLAST, 6, _center_of(_card(e)), 0.5)
+	await get_tree().create_timer(0.2).timeout
+	_hit(e, int(round(dmg)), "literature", _take_hyperbole(), "Recite")
 	_after_player_action()
 
 
@@ -555,8 +808,8 @@ func _enemy_turn() -> void:
 				_lose()
 				return
 
-	# Start of the player's next turn
-	block = 0
+	# Start of the player's next turn: block resets to the player's armour.
+	block = GameState.armour
 	turn += 1
 	if burn_turns > 0:
 		GameState.hp -= burn_damage
@@ -624,6 +877,12 @@ func _hurt_player(amount: int, e: Enemy, move_name: String) -> void:
 		note = " (%d blocked)" % absorbed
 	_log("[color=#%s]%s's %s hits you for %d.%s[/color]" % [UI.INK.lightened(0.3).to_html(false), e.display_name, move_name, dmg, note])
 
+	# Enemy damage: portrait jabs back, number floats up in red.
+	_shake(portrait)
+	_flash(portrait, Color(2.5, 1, 1))
+	_burst(GLITCH_HIT, 5, _center_of(portrait), 0.3)
+	_damage_popup(str(dmg), portrait, UI.INK.lightened(0.3))
+
 
 # ------------------------------------------------------------------ end of fight
 
@@ -662,7 +921,9 @@ func _win() -> void:
 	if GameData.is_boss_floor(GameState.floor_num):
 		boss_id = enemies[0].id
 		GameState.bosses_defeated.append(boss_id)
-	_log("[color=#%s][b]Floor cleared.[/b][/color]" % UI.GOOD.to_html(false))
+	var coins: int = GameState.coins_for_floor(GameState.floor_num)
+	GameState.coins += coins
+	_log("[color=#%s][b]Floor cleared.[/b] +%d coins.[/color]" % [UI.GOOD.to_html(false), coins])
 	await get_tree().create_timer(1.6).timeout
 	won.emit(boss_id)
 
