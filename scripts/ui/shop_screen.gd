@@ -15,7 +15,8 @@ extends Control
 
 signal finished
 
-var stats_label: Label
+# Holds UI.stats_row(), rebuilt by _update() after every purchase.
+var stats_holder: CenterContainer
 # Item id -> its Button, so _update() can grey out what the player can't afford.
 var buttons: Dictionary = {}
 
@@ -26,17 +27,19 @@ func _ready() -> void:
 	add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
+	# A see-through frame so the text reads clearly over the stall background.
+	var frame := UI.panel(UI.FRAME_LOG)
+	center.add_child(frame)
 	var box := VBoxContainer.new()
-	box.custom_minimum_size.x = 900
-	box.add_theme_constant_override("separation", 18)
-	center.add_child(box)
+	box.custom_minimum_size.x = 980
+	box.add_theme_constant_override("separation", 12)
+	frame.add_child(box)
 
 	UI.floor_header(box, GameState.floor_num)
-	box.add_child(UI.spacer(6))
-	box.add_child(UI.label("The Archivist's Stall", 28, UI.PAPER, true))
+	box.add_child(UI.label("The Archivist's Stall", 28, UI.GOLD, true))
 	box.add_child(UI.label("Buy anything you can afford. Whatever you don't spend carries over.", 18, UI.MUTED, true))
-	stats_label = UI.label("", 18, UI.GOLD, true)
-	box.add_child(stats_label)
+	stats_holder = CenterContainer.new()
+	box.add_child(stats_holder)
 
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -45,7 +48,7 @@ func _ready() -> void:
 	for id in GameData.SHOP_ITEMS:
 		var item: Dictionary = GameData.SHOP_ITEMS[id]
 		var text := "%s\n%d coins\n\n%s" % [item["name"], int(item["price"]), str(item["desc"]) % int(item["value"])]
-		var b := UI.card_button(text, 210, 150)
+		var b := UI.card_button(text, 220, 230, item["icon"])
 		b.pressed.connect(_buy.bind(id))
 		row.add_child(b)
 		buttons[id] = b
@@ -56,9 +59,10 @@ func _ready() -> void:
 	_update()
 
 
-## Refreshes the stats line and greys out items the player can't afford.
+## Refreshes the stats row and greys out items the player can't afford.
 func _update() -> void:
-	stats_label.text = GameState.summary()
+	UI.clear(stats_holder)
+	stats_holder.add_child(UI.stats_row())
 	for id in buttons:
 		buttons[id].disabled = GameState.coins < int(GameData.SHOP_ITEMS[id]["price"])
 

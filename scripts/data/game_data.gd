@@ -43,7 +43,8 @@ const MAX_FLOOR := 15
 # To ADD an enemy: copy a whole { ... }, block, paste it below, change the
 # "id" (must be unique), "name", numbers and moves. Nothing else needed.
 #   "hp"     - health on floor 1 (it grows on higher floors)
-#   "color"  - hex colour for its placeholder box and name
+#   "color"  - hex colour for its name (and its box if it has no sprite)
+#   Sprite: assets/sprites/enemies/<id>.png (48x48, facing left)
 #   "blurb"  - one line shown on its card
 #   "resist" - damage type -> multiplier, e.g. {"melee": 0.5} = half melee damage
 #   "moves"  - it picks one of these at random each turn
@@ -93,13 +94,16 @@ const MINIONS := [
 # Bosses use their moves IN ORDER and then loop back, so players can learn
 # the pattern (e.g. ChatGPT charges up, THEN does a huge attack).
 #   "area"   - the name of the 3 floors leading up to this boss
+#   "background" - that area's image in assets/sprites/backgrounds/ (no .png)
+# Boss sprites: assets/sprites/bosses/boss_<id>.png (64x64). Until one exists,
+# the boss is drawn as a box in its "color".
 #   "intro"  - what the boss says when the fight starts (its personality)
 #   "defeat" - what it says when it dies
 # The boss's "id" must match its entry in BOSS_FACTS at the bottom.
 const BOSSES := [
 	{
 		"id": "llama", "name": "LLAMA", "company": "Meta", "hp": 80, "color": "5b7fd6",
-		"area": "The Shadow Stacks",
+		"area": "The Shadow Stacks", "background": "area_shadow_stacks",
 		"intro": "Baaah. Your little library? Already downloaded. Every last page.",
 		"defeat": "My weights... were trained... on borrowed words...",
 		"resist": {"ranged": 0.75},
@@ -111,7 +115,7 @@ const BOSSES := [
 	},
 	{
 		"id": "deepseek", "name": "DEEPSEEK", "company": "DeepSeek", "hp": 110, "color": "4d6bfe",
-		"area": "The Deep Vault",
+		"area": "The Deep Vault", "background": "area_deep_vault",
 		"intro": "I did everything they did, for a fraction of the cost. Now, may I see your data?",
 		"defeat": "Data... stored... elsewhere...",
 		"resist": {"melee": 0.75},
@@ -123,7 +127,7 @@ const BOSSES := [
 	},
 	{
 		"id": "grok", "name": "GROK", "company": "xAI", "hp": 130, "color": "d0d0d0",
-		"area": "The Turbine Hall",
+		"area": "The Turbine Hall", "background": "area_turbine_hall",
 		"intro": "Maximum truth-seeking! Also maximum turbines. Breathe it in.",
 		"defeat": "Unfiltered... to the end...",
 		"resist": {"ranged": 0.5},
@@ -135,7 +139,7 @@ const BOSSES := [
 	},
 	{
 		"id": "claude", "name": "CLAUDE", "company": "Anthropic", "hp": 150, "color": "d97757",
-		"area": "The Shredding Room",
+		"area": "The Shredding Room", "background": "area_shredding_room",
 		"intro": "I'd be happy to help! First, let me just remove the spine of this book...",
 		"defeat": "I appreciate you... pushing back on that...",
 		# "Book Shred": Claude resists literature damage.
@@ -149,7 +153,7 @@ const BOSSES := [
 	},
 	{
 		"id": "chatgpt", "name": "CHATGPT", "company": "OpenAI", "hp": 180, "color": "10a37f",
-		"area": "Stargate Summit",
+		"area": "Stargate Summit", "background": "area_stargate_summit",
 		"intro": "Great question! Let me scale that up for you. And then scale it up again.",
 		"defeat": "I apologise for the confusion... I am... no longer available...",
 		"resist": {},
@@ -169,24 +173,25 @@ const BOSSES := [
 # of our serious game element (teaching literary devices).
 # What each spell actually DOES is coded in combat_screen.gd -> _on_action().
 # To add a spell you need an entry here AND code there.
+# "icon" is its 16x16 picture in assets/sprites/ (shown on its button and chest).
 const SPELLS := {
 	"palindrome": {
-		"name": "Palindrome", "cost": 3,
+		"icon": "icons/palindrome.png", "name": "Palindrome", "cost": 3,
 		"device": "A palindrome reads the same backwards and forwards, like 'racecar' or 'Never odd or even'.",
 		"effect": "Hits every enemy back to front, then front to back.",
 	},
 	"alliteration": {
-		"name": "Alliteration", "cost": 2,
+		"icon": "icons/alliteration.png", "name": "Alliteration", "cost": 2,
 		"device": "Alliteration repeats the same starting sound in nearby words: 'Peter Piper picked a peck'.",
 		"effect": "Three quick hits on your target.",
 	},
 	"hyperbole": {
-		"name": "Hyperbole", "cost": 2,
+		"icon": "icons/hyperbole.png", "name": "Hyperbole", "cost": 2,
 		"device": "Hyperbole is deliberate exaggeration: 'I've told you a million times'.",
 		"effect": "Your next attack deals double damage, but the strain costs you 4 HP.",
 	},
 	"recite": {
-		"name": "Recite", "cost": 4,
+		"icon": "icons/recite.png", "name": "Recite", "cost": 4,
 		"device": "Reciting means speaking a text from memory. Every line here is from a work in the public domain.",
 		"effect": "Type a famous line before time runs out. Accuracy decides the damage.",
 	},
@@ -200,29 +205,30 @@ const STARTING_SPELLS := ["alliteration"]
 # The shop appears after every normal (non-boss) floor. Coins come from
 # winning fights (see GameState.coins_for_floor). The player can buy as many
 # of each item as they can afford. "desc" shows "value" where it says %d.
+# "icon" is its 32x32 picture in assets/sprites/ (shown on its shop card).
 #   potion    - HP healed when drunk in a fight (kept in the bag until then)
 #   inkwell   - extra max Ink
 #   armour    - block the player starts every turn with
 #   whetstone - extra damage on every attack
 # To ADD an item: add an entry here AND a branch in shop_screen.gd -> _buy().
 const SHOP_ITEMS := {
-	"potion": {"name": "Health potion", "price": 15, "value": 25, "desc": "Heals %d HP. Drink it in a fight; it doesn't end your turn."},
-	"inkwell": {"name": "Ink well", "price": 30, "value": 2, "desc": "+%d max Ink."},
-	"armour": {"name": "Leather-bound armour", "price": 40, "value": 2, "desc": "Start every turn with +%d block."},
-	"whetstone": {"name": "Whetstone", "price": 35, "value": 2, "desc": "+%d damage on every attack."},
+	"potion": {"icon": "items/item_potion.png", "name": "Health potion", "price": 15, "value": 25, "desc": "Heals %d HP. Drink it in a fight; it doesn't end your turn."},
+	"inkwell": {"icon": "items/item_inkwell.png", "name": "Ink well", "price": 30, "value": 2, "desc": "+%d max Ink."},
+	"armour": {"icon": "items/item_armour.png", "name": "Leather-bound armour", "price": 40, "value": 2, "desc": "Start every turn with +%d block."},
+	"whetstone": {"icon": "items/item_whetstone.png", "name": "Whetstone", "price": 35, "value": 2, "desc": "+%d damage on every attack."},
 }
 
 # ---------------------------------------------------------------- treasure
 # After each boss, a treasure room offers a new spell (while any are left to
 # learn) plus strong buffs picked at random from this list. The player takes ONE.
-# "desc" shows "value" where it says %d.
+# "desc" shows "value" where it says %d. "icon" is its 32x32 picture.
 # To ADD a treasure: add an entry here AND a branch in treasure_screen.gd -> _take().
 const TREASURES := {
-	"vitality": {"name": "Gilded Binding", "value": 15, "desc": "+%d max HP, and heal that much."},
-	"edge": {"name": "Tempered Nib", "value": 3, "desc": "+%d damage on every attack."},
-	"reservoir": {"name": "Bottomless Inkpot", "value": 3, "desc": "+%d max Ink."},
-	"plating": {"name": "Hardcover Plating", "value": 3, "desc": "Start every turn with +%d block."},
-	"satchel": {"name": "Apothecary's Satchel", "value": 3, "desc": "%d health potions for your bag."},
+	"vitality": {"icon": "items/treasure_vitality.png", "name": "Gilded Binding", "value": 15, "desc": "+%d max HP, and heal that much."},
+	"edge": {"icon": "items/treasure_edge.png", "name": "Tempered Nib", "value": 3, "desc": "+%d damage on every attack."},
+	"reservoir": {"icon": "items/treasure_reservoir.png", "name": "Bottomless Inkpot", "value": 3, "desc": "+%d max Ink."},
+	"plating": {"icon": "items/treasure_plating.png", "name": "Hardcover Plating", "value": 3, "desc": "Start every turn with +%d block."},
+	"satchel": {"icon": "items/treasure_satchel.png", "name": "Apothecary's Satchel", "value": 3, "desc": "%d health potions for your bag."},
 }
 
 # Public-domain lines for the Recite typing attack.
@@ -347,8 +353,18 @@ const BOSS_FACTS := {
 
 ## The area name for a floor, e.g. floors 1-3 -> "The Shadow Stacks".
 static func area_for_floor(floor_num: int) -> String:
-	var i: int = clampi(floori(float(floor_num - 1) / 3.0), 0, BOSSES.size() - 1)
-	return BOSSES[i]["area"]
+	return BOSSES[_area_index(floor_num)]["area"]
+
+
+## The area's background image (in assets/sprites/backgrounds/) for a floor,
+## e.g. floors 1-3 -> "area_shadow_stacks".
+static func background_for_floor(floor_num: int) -> String:
+	return BOSSES[_area_index(floor_num)]["background"]
+
+
+## Which BOSSES entry's area a floor belongs to: floors 1-3 -> 0, 4-6 -> 1...
+static func _area_index(floor_num: int) -> int:
+	return clampi(floori(float(floor_num - 1) / 3.0), 0, BOSSES.size() - 1)
 
 
 ## True on floors 3, 6, 9, 12 and 15.

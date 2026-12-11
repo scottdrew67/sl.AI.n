@@ -11,8 +11,13 @@ extends RefCounted
 #   var b := UI.button("Click me", 20)
 #   b.pressed.connect(my_function)
 #
-# EDIT THIS FILE WHEN: you want to restyle the game (colours, panel corners,
-# bar colours) or add a new reusable widget.
+# EDIT THIS FILE WHEN: you want to restyle the game (colours, frames, button
+# and bar art) or add a new reusable widget.
+#
+# PIXEL ART: every image lives in assets/sprites/ and is drawn at 2x (SCALE)
+# with hard pixels. make_theme() turns the frame images in assets/sprites/ui/
+# into the look of every Button, panel, tooltip, bar and text box; main.gd
+# applies it to the whole game once at start-up.
 # =============================================================================
 
 # ---- The colour palette (hex codes, same as in an image editor) ----
@@ -24,6 +29,83 @@ const INK := Color("c94f4f")
 const AI := Color("4fc3c9")
 const GOOD := Color("7bc96f")
 const GOLD := Color("e0b84f")
+
+# ---- Pixel art ----
+const SPRITES := "res://assets/sprites/"
+# Every piece of pixel art is drawn this many times its size (16 px icon -> 32 px).
+const SCALE := 2
+# Frames for panels: [image in assets/sprites, border width in the image's own
+# pixels]. The border keeps its shape; the middle stretches (9-slice).
+const FRAME_PANEL := ["ui/panel.png", 12]
+const FRAME_PARCHMENT := ["ui/panel_parchment.png", 12]
+const FRAME_ENEMY := ["ui/card_enemy.png", 12]
+const FRAME_TARGET := ["ui/card_target.png", 12]
+const FRAME_BOSS := ["ui/card_boss.png", 16]
+const FRAME_LOG := ["ui/log_panel.png", 8]
+
+# Scaled copies of images, made once and reused (see tex()).
+static var _scaled: Dictionary = {}
+
+
+## An image from assets/sprites, scaled up with hard pixels (2x by default).
+## Example: UI.tex("icons/coin.png") -> a 32x32 coin.
+static func tex(path: String, factor: int = SCALE) -> Texture2D:
+	var key := "%s@%d" % [path, factor]
+	if not _scaled.has(key):
+		var img: Image = load(SPRITES + path).get_image()
+		img.resize(img.get_width() * factor, img.get_height() * factor, Image.INTERPOLATE_NEAREST)
+		_scaled[key] = ImageTexture.create_from_image(img)
+	return _scaled[key]
+
+
+## A stretchable frame (9-slice) from one of the FRAME_ constants, or any
+## [image, border]. pad is the space between the frame's edge and its content;
+## by default 3/4 of the border, so content sits just inside the decoration.
+static func frame(def: Array, pad: int = -1) -> StyleBoxTexture:
+	var border: int = def[1] * SCALE
+	var s := StyleBoxTexture.new()
+	s.texture = tex(def[0])
+	s.set_texture_margin_all(border)
+	s.set_content_margin_all(border * 3 / 4 if pad < 0 else pad)
+	return s
+
+
+## The game's look, applied to everything by main.gd: pixel-art buttons,
+## panels, tooltips, bars and text boxes, and a dark outline on all text so
+## it stays readable over the backgrounds.
+static func make_theme() -> Theme:
+	var t := Theme.new()
+	t.set_stylebox("normal", "Button", frame(["ui/button_normal.png", 8], 12))
+	t.set_stylebox("hover", "Button", frame(["ui/button_hover.png", 8], 12))
+	t.set_stylebox("pressed", "Button", frame(["ui/button_pressed.png", 8], 12))
+	t.set_stylebox("hover_pressed", "Button", frame(["ui/button_pressed.png", 8], 12))
+	t.set_stylebox("disabled", "Button", frame(["ui/button_disabled.png", 8], 12))
+	t.set_stylebox("focus", "Button", StyleBoxEmpty.new())
+	t.set_color("font_color", "Button", PAPER)
+	t.set_color("font_hover_color", "Button", GOLD.lightened(0.3))
+	t.set_color("font_pressed_color", "Button", GOLD)
+	t.set_color("font_hover_pressed_color", "Button", GOLD)
+	t.set_color("font_disabled_color", "Button", MUTED.darkened(0.3))
+	t.set_color("icon_disabled_color", "Button", Color(1, 1, 1, 0.4))
+	t.set_constant("h_separation", "Button", 8)
+	t.set_constant("outline_size", "Button", 4)
+	t.set_color("font_outline_color", "Button", BG)
+
+	t.set_stylebox("panel", "PanelContainer", frame(FRAME_PANEL))
+	t.set_stylebox("panel", "TooltipPanel", frame(["ui/tooltip.png", 8], 10))
+	t.set_color("font_color", "TooltipLabel", PANEL)  # dark text on the parchment tag
+	t.set_constant("outline_size", "TooltipLabel", 0)
+
+	t.set_constant("outline_size", "Label", 4)
+	t.set_color("font_outline_color", "Label", BG)
+	t.set_constant("outline_size", "RichTextLabel", 3)
+	t.set_color("font_outline_color", "RichTextLabel", BG)
+
+	t.set_stylebox("background", "ProgressBar", frame(["ui/bar_frame.png", 4], 0))
+	t.set_stylebox("fill", "ProgressBar", frame(["ui/bar_fill_hp.png", 4], 0))
+	t.set_stylebox("normal", "LineEdit", frame(FRAME_LOG, 12))
+	t.set_stylebox("focus", "LineEdit", StyleBoxEmpty.new())
+	return t
 
 
 ## A text label. center=true centres it. Long text wraps onto new lines.
@@ -69,22 +151,56 @@ static func button(text: String, size: int = 20, min_width: int = 0) -> Button:
 	return b
 
 
-## The look of a panel: fill colour, border colour and border thickness.
-static func panel_style(fill: Color, border: Color = Color(0, 0, 0, 0), border_width: int = 0) -> StyleBoxFlat:
-	var s := StyleBoxFlat.new()
-	s.bg_color = fill
-	s.border_color = border
-	s.set_border_width_all(border_width)
-	s.set_corner_radius_all(4)
-	s.set_content_margin_all(12)
-	return s
-
-
-## A box with a background, used for cards and pop-ups. Put one child inside.
-static func panel(fill: Color = PANEL, border: Color = Color(0, 0, 0, 0), border_width: int = 0) -> PanelContainer:
+## A box with a pixel-art frame, used for cards and pop-ups. Put one child
+## inside. Pick the frame with a FRAME_ constant, e.g. UI.panel(UI.FRAME_LOG).
+static func panel(def: Array = FRAME_PANEL) -> PanelContainer:
 	var p := PanelContainer.new()
-	p.add_theme_stylebox_override("panel", panel_style(fill, border, border_width))
+	p.add_theme_stylebox_override("panel", frame(def))
 	return p
+
+
+## A pixel-art icon, e.g. UI.icon("icons/coin.png") -> a 32x32 coin.
+static func icon(path: String, factor: int = SCALE) -> TextureRect:
+	var r := TextureRect.new()
+	r.texture = tex(path, factor)
+	r.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return r
+
+
+## An icon followed by a control in a row, e.g. a heart before "HP 40 / 80".
+static func with_icon(path: String, c: Control) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if c is Label:
+		nowrap(c)  # a wrapping Label in a row shrinks to nothing
+	c.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(icon(path))
+	row.add_child(c)
+	return row
+
+
+## The ornamental line from ui/divider.png, centred.
+static func divider() -> TextureRect:
+	return icon("ui/divider.png")
+
+
+## The player's stats as a row of icons, shown on the shop and treasure screens.
+static func stats_row() -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 20)
+	for stat in [
+		["icons/heart.png", "HP %d / %d" % [GameState.hp, GameState.max_hp]],
+		["icons/coin.png", "%d coins" % GameState.coins],
+		["icons/potion.png", "%d potions" % GameState.potions],
+		["icons/ink_drop.png", "Max Ink %d" % GameState.max_ink],
+		["icons/sword.png", "Damage +%d" % GameState.damage_bonus],
+		["icons/shield.png", "Armour %d" % GameState.armour],
+	]:
+		row.add_child(with_icon(stat[0], label(stat[1], 18, PAPER)))
+	return row
 
 
 ## Wraps a control so it sits in the middle of the space it's given.
@@ -103,19 +219,21 @@ static func spacer(height: int) -> Control:
 
 
 ## A health/Ink style bar. Set .value later to update it.
+## fill INK uses the red HP bar art, AI the cyan Ink bar art; any other colour
+## is drawn as a flat fill inside the bar's frame (e.g. the gold Recite timer).
 static func bar(max_value: float, value: float, fill: Color) -> ProgressBar:
 	var b := ProgressBar.new()
 	b.max_value = max_value
 	b.value = value
 	b.show_percentage = false
-	b.custom_minimum_size = Vector2(0, 14)
+	b.custom_minimum_size = Vector2(0, 12 * SCALE)
 	b.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var fg := StyleBoxFlat.new()
-	fg.bg_color = fill
-	var bgs := StyleBoxFlat.new()
-	bgs.bg_color = Color(0, 0, 0, 0.4)
-	b.add_theme_stylebox_override("fill", fg)
-	b.add_theme_stylebox_override("background", bgs)
+	if fill == AI:
+		b.add_theme_stylebox_override("fill", frame(["ui/bar_fill_ink.png", 4], 0))
+	elif fill != INK:  # INK is the theme's default fill
+		var flat := StyleBoxFlat.new()
+		flat.bg_color = fill
+		b.add_theme_stylebox_override("fill", flat)
 	return b
 
 
@@ -124,17 +242,31 @@ static func bar(max_value: float, value: float, fill: Color) -> ProgressBar:
 ## after every floor.
 static func floor_header(box: VBoxContainer, n: int) -> void:
 	box.add_child(label("Floor %d cleared" % n, 40, GOLD, true))
+	box.add_child(divider())
 	var i: int = clampi(n - 1, 0, GameData.FLOOR_NOTES.size() - 1)
-	var note := panel(Color(0, 0, 0, 0.3), PAPER.darkened(0.5), 1)
-	note.add_child(label(GameData.FLOOR_NOTES[i], 22, PAPER, true))
+	var note := panel(FRAME_PARCHMENT)
+	note.add_child(parchment_label(GameData.FLOOR_NOTES[i], 22))
 	box.add_child(note)
 
 
+## Dark text for parchment backgrounds (the light theme outline is turned off).
+static func parchment_label(text: String, size: int) -> Label:
+	var l := label(text, size, PANEL, true)
+	l.add_theme_constant_override("outline_size", 0)
+	return l
+
+
 ## A tall button whose text wraps, used for shop items and treasure chests.
-static func card_button(text: String, width: int, height: int) -> Button:
+## icon_path (optional) shows a picture above the text, e.g. "items/item_potion.png",
+## scaled icon_factor times.
+static func card_button(text: String, width: int, height: int, icon_path: String = "", icon_factor: int = SCALE) -> Button:
 	var b := button(text, 17, width)
 	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	b.custom_minimum_size.y = height
+	if icon_path != "":
+		b.icon = tex(icon_path, icon_factor)
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
 	return b
 
 

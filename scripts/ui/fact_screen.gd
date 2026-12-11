@@ -38,7 +38,7 @@ func _ready() -> void:
 	add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	var panel := UI.panel(UI.PANEL, UI.GOLD, 3)
+	var panel := UI.panel(UI.FRAME_BOSS)
 	panel.custom_minimum_size.x = 940
 	center.add_child(panel)
 
@@ -47,6 +47,7 @@ func _ready() -> void:
 	panel.add_child(box)
 
 	box.add_child(UI.label(str(data.get("title", "Archive record")), 32, UI.GOLD))
+	box.add_child(UI.divider())
 
 	var facts := UI.rich(19)
 	var text := ""

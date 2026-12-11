@@ -19,7 +19,7 @@ func _ready() -> void:
 	add_child(box)
 	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	box.add_child(UI.label("SLAIN", 90, UI.INK, true))
+	box.add_child(UI.icon("title/title_logo.png", 3))
 	box.add_child(UI.label("Your story ends on floor %d of %d." % [GameState.floor_num, GameData.MAX_FLOOR], 26, UI.PAPER, true))
 	if GameState.bosses_defeated.size() > 0:
 		box.add_child(UI.label("Models defeated: %d" % GameState.bosses_defeated.size(), 20, UI.MUTED, true))

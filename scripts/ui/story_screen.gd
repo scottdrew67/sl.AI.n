@@ -45,11 +45,15 @@ func _ready() -> void:
 	add_child(margin)
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
+	# A see-through frame so the text reads clearly over the background art.
+	var frame := UI.panel(UI.FRAME_LOG)
+	margin.add_child(frame)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 30)
-	margin.add_child(box)
+	frame.add_child(box)
 
 	box.add_child(UI.label(title_text, 40, UI.GOLD, true))
+	box.add_child(UI.divider())
 	body = UI.label("", 28, UI.PAPER)
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	box.add_child(body)

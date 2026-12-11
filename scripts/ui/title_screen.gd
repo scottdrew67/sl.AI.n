@@ -19,7 +19,7 @@ func _ready() -> void:
 	add_child(box)
 	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	box.add_child(UI.label("SLAIN", 110, UI.PAPER, true))
+	box.add_child(UI.icon("title/title_logo.png", 3))
 	box.add_child(UI.label("One librarian. Fifteen floors. Every model must fall.", 24, UI.MUTED, true))
 	box.add_child(UI.spacer(40))
 
