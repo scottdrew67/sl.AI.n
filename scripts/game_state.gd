@@ -60,11 +60,6 @@ func coins_for_floor(n: int) -> int:
 	return c
 
 
-## One line of the player's stats, shown on the shop and treasure screens.
-func summary() -> String:
-	return "HP %d / %d   Coins %d   Potions %d   Max Ink %d   Damage +%d   Armour %d" % [hp, max_hp, coins, potions, max_ink, damage_bonus, armour]
-
-
 ## Builds the enemies for a floor. Every third floor is a boss.
 ## Example: build_enemies(4) might return [Spam Bot, Summariser].
 ## Normal enemies get 12% more HP for every floor climbed (hp_scale).

@@ -33,23 +33,36 @@ const GameOverScreen := preload("res://scripts/ui/game_over_screen.gd")
 
 # The screen that is showing right now, so we can remove it when swapping.
 var current: Control
+# The pixel-art backdrop behind every screen. Each _swap() picks its image.
+var backdrop: TextureRect
 
 
-## Runs once when the game starts: draws the dark background, then shows the title.
+## Runs once when the game starts: applies the pixel-art look (UI.make_theme())
+## to the whole game, sets up the backdrop, then shows the title.
 func _ready() -> void:
-	var bg := ColorRect.new()
-	bg.color = UI.BG
-	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(bg)
-	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# On the root window, so pop-ups like tooltips get the look too.
+	get_tree().root.theme = UI.make_theme()
+	var fill := ColorRect.new()  # dark fill, seen around the backdrop on very wide windows
+	fill.color = UI.BG
+	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(fill)
+	fill.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	backdrop = TextureRect.new()
+	backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	backdrop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(backdrop)
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	show_title()
 
 
-## Removes the current screen and puts a new one in its place, filling the window.
-func _swap(screen: Control) -> void:
+## Removes the current screen and puts a new one in its place, filling the
+## window. background is an image in assets/sprites/backgrounds/ (no .png).
+func _swap(screen: Control, background: String) -> void:
 	if current:
 		current.queue_free()
 	current = screen
+	backdrop.texture = load("%sbackgrounds/%s.png" % [UI.SPRITES, background])
 	add_child(screen)
 	screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
@@ -58,7 +71,7 @@ func _swap(screen: Control) -> void:
 func show_title() -> void:
 	var s = TitleScreen.new()
 	s.start_pressed.connect(_on_start)
-	_swap(s)
+	_swap(s, "title_tower")
 
 
 ## Starts a fresh run: resets the player (GameState), then shows the intro story.
@@ -69,7 +82,7 @@ func _on_start() -> void:
 	var s = StoryScreen.new()
 	s.setup("The Librarian", GameData.INTRO_PAGES, "Enter the Tower")
 	s.finished.connect(show_combat)
-	_swap(s)
+	_swap(s, "title_tower")
 
 
 ## Starts a fight on the current floor (GameState.floor_num).
@@ -77,7 +90,7 @@ func show_combat() -> void:
 	var s = CombatScreen.new()
 	s.won.connect(_on_combat_won)
 	s.lost.connect(_on_combat_lost)
-	_swap(s)
+	_swap(s, GameData.background_for_floor(GameState.floor_num))
 
 
 ## Called when every enemy on the floor is dead.
@@ -88,7 +101,7 @@ func _on_combat_won(boss_id: String) -> void:
 		var f = FactScreen.new()
 		f.setup(boss_id)
 		f.finished.connect(_after_floor)
-		_swap(f)
+		_swap(f, "archive_record")
 	else:
 		_after_floor()
 
@@ -101,15 +114,16 @@ func _after_floor() -> void:
 		var s = StoryScreen.new()
 		s.setup("The Top of the Tower", GameData.ENDING_PAGES, "Back to the title")
 		s.finished.connect(show_title)
-		_swap(s)
+		_swap(s, "ending_library")
 		return
-	var r
 	if GameData.is_boss_floor(GameState.floor_num):
-		r = TreasureScreen.new()
+		var t = TreasureScreen.new()
+		t.finished.connect(_on_reward_done)
+		_swap(t, "treasure_room")
 	else:
-		r = ShopScreen.new()
-	r.finished.connect(_on_reward_done)
-	_swap(r)
+		var shop = ShopScreen.new()
+		shop.finished.connect(_on_reward_done)
+		_swap(shop, "shop_stall")
 
 
 ## The player left the shop or took a treasure: go up one floor and fight.
@@ -124,4 +138,4 @@ func _on_combat_lost() -> void:
 	var s = GameOverScreen.new()
 	s.retry.connect(_on_start)
 	s.quit_to_title.connect(show_title)
-	_swap(s)
+	_swap(s, "game_over")

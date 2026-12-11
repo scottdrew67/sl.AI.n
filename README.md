@@ -37,13 +37,16 @@ Built with Godot 4.3 or later, using the Compatibility renderer.
 | `scripts/data/game_data.gd` | **All content**: enemies, bosses, spells, quotes, story text, boss facts |
 | `scripts/combat/enemy.gd` | One enemy's stats, moves and intent |
 | `scripts/ui/*.gd` | One script per screen, plus `ui.gd` helpers for colours and widgets |
-| `assets/sprites/` | Pixel-art sprites: the librarian, plus the action and spell effects |
+| `assets/sprites/` | All the pixel art: characters and effects at the top level, plus `enemies/`, `bosses/`, `backgrounds/`, `ui/` (frames, buttons, bars), `icons/`, `items/`, `fx/` and `title/` |
 | `tests/smoke_combat.gd` | Headless check that every action and its animation runs |
 | `tests/smoke_shop.gd` | Headless check of the shop, the treasure rooms and the screen order |
 
-The UI is built in code. The librarian and the action and spell effects use the sprites in `assets/sprites/`; enemies are still grey-box shapes. To give enemies sprites, replace the `ColorRect` placeholder in `combat_screen.gd` (look for "grey-box placeholder").
-
-Sprites are drawn at 2x (`PX` in `combat_screen.gd`). Animated effects are horizontal sprite sheets of equal-sized frames; the frame count is noted next to each one at the top of `combat_screen.gd`.
+The UI is built in code, and every piece of it is pixel art from `assets/sprites/`, drawn at 2x with hard pixels:
+- **Look of every button, panel, tooltip, bar and text box:** `UI.make_theme()` in `ui.gd` builds it from the frames in `ui/`, and `main.gd` applies it to the whole game. Frames are 9-slice: the corners keep their shape and the middle stretches. Each `FRAME_` constant in `ui.gd` gives the image and its border width.
+- **Backgrounds:** `main.gd` picks one per screen. Combat uses the area's `"background"` in `GameData.BOSSES`.
+- **Enemies:** `enemies/<id>.png` (48x48, facing left). **Bosses:** `bosses/boss_<id>.png` (64x64), e.g. `bosses/boss_llama.png`. They are picked up automatically; a boss without a sprite shows as a box in its colour.
+- **Icons:** spells, shop items and treasures name theirs with an `"icon"` key in `game_data.gd`.
+- **Animated effects:** horizontal sprite sheets of equal-sized frames. The frame count is noted next to each one at the top of `combat_screen.gd`.
 
 ## Testing
 
@@ -74,6 +77,7 @@ Every fight, shop purchase (`shop_buy`), shop exit with coins left (`shop_leave`
 - Windows: `%APPDATA%\Godot\app_userdata\Slain\`
 - macOS: `~/Library/Application Support/Godot/app_userdata/Slain/`
 - Linux: `~/.local/share/godot/app_userdata/Slain/`
+- Linux with the Flatpak Godot: `~/.var/app/org.godotengine.Godot/data/godot/app_userdata/Slain/`
 
 The game-over screen also shows the full path. Open the file in Google Sheets or Excel to chart turns per fight, damage by type, typing accuracy and time spent reading the boss facts.
 
@@ -84,3 +88,5 @@ List every downloaded asset here and in the GDD. The game uses Godot's default f
 | Asset | Source |
 |---|---|
 | `assets/sprites/*.png` (librarian, ink arrow, quill blade, bookmark shield, hyperbole burst, alliteration glyph, palindrome wave, recite blast, ink hit, glitch hit) | AI-generated pixel art, December 2026. Tool: TODO (name the tool used) |
+| `assets/sprites/enemies/`, `backgrounds/`, `ui/`, `icons/`, `items/`, `fx/`, `title/` | AI-generated pixel art, December 2026. Tool: TODO (name the tool used) |
+| `assets/sprites/bosses/` (when added) | AI-generated pixel-art parodies of the AI companies' logos. The logos are trademarks of their owners and are used here for commentary in a non-commercial coursework project. |

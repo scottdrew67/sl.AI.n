@@ -48,7 +48,7 @@ func _ready() -> void:
 	add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	var panel := UI.panel(UI.PANEL, UI.GOLD, 3)
+	var panel := UI.panel(UI.FRAME_BOSS)
 	panel.custom_minimum_size = Vector2(820, 0)
 	center.add_child(panel)
 
@@ -56,7 +56,8 @@ func _ready() -> void:
 	box.add_theme_constant_override("separation", 14)
 	panel.add_child(box)
 
-	box.add_child(UI.label("RECITE", 30, UI.GOLD, true))
+	box.add_child(UI.with_icon("icons/recite.png", UI.label("RECITE", 30, UI.GOLD)))
+	box.get_child(-1).alignment = BoxContainer.ALIGNMENT_CENTER
 	box.add_child(UI.label("Type the line, then press Enter. Capital letters don't matter.", 18, UI.MUTED, true))
 	preview = UI.rich(30)
 	box.add_child(preview)
