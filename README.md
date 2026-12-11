@@ -12,29 +12,47 @@ Built with Godot 4.3 or later, using the Compatibility renderer.
 ## How to play
 
 - **Click an enemy** to target it. The gold border shows your target.
-- Each turn, pick one action. Keys **1 to 7** work too.
-  - **Strike** (melee) only reaches the enemy at the **front** (leftmost).
-  - **Shoot** (ranged) hits your target.
-  - **Bookmark** blocks damage and gives back Ink.
-- **Spells** cost Ink and are named after literary devices. Hover over one to learn the device.
+- You start with a sword, a bow, 3 health potions and a dictionary (your spellbook) holding one spell, **Alliteration**.
+- Each turn, pick a tab from the menu, Pokémon style: **Attack**, **Dictionary** or **Bag**. Then pick an action, or **Back** (Esc) to return. The number keys match the numbers on the buttons.
+  - **Attack → Strike** (sword, melee) only reaches the enemy at the **front** (leftmost).
+  - **Attack → Shoot** (bow, ranged) hits your target.
+  - **Attack → Bookmark** blocks damage and gives back Ink.
+  - **Bag → Potion** heals you and doesn't end your turn. Buy more in the shop.
+- **Dictionary** spells cost Ink and are named after literary devices. Hover over one to learn the device.
   - **Hyperbole** is free and doesn't end your turn: it doubles your next attack.
   - **Recite** opens a typing challenge with a public-domain line. Accuracy sets the damage.
 - Each enemy card shows what it will do next, plus its resistances and weaknesses.
+- Winning a fight earns coins (double for a boss). After every normal floor, the **shop** sells potions, ink wells, armour and whetstones. Armour gives you block at the start of every turn.
 - After every boss, an archive record gives real facts about the company behind that model. This is the serious game element.
+- Then the boss's **treasure room** offers three chests: a new spell for your dictionary (while there are any left to learn) and two strong buffs. You take one.
 
 ## Project layout
 
 | Path | What's in it |
 |---|---|
 | `scenes/main.tscn` | The only scene. It swaps screens in and out. |
-| `scripts/main.gd` | Screen flow: title, intro, combat, boss fact, reward, ending |
-| `scripts/game_state.gd` | Autoload `GameState`: HP, floor, upgrades for the current run |
+| `scripts/main.gd` | Screen flow: title, intro, combat, shop, boss fact, treasure room, ending |
+| `scripts/game_state.gd` | Autoload `GameState`: HP, floor, coins, potions, armour, known spells and upgrades for the current run |
 | `scripts/analytics.gd` | Autoload `Analytics`: writes playtest data to CSV |
 | `scripts/data/game_data.gd` | **All content**: enemies, bosses, spells, quotes, story text, boss facts |
 | `scripts/combat/enemy.gd` | One enemy's stats, moves and intent |
 | `scripts/ui/*.gd` | One script per screen, plus `ui.gd` helpers for colours and widgets |
+| `assets/sprites/` | Pixel-art sprites: the librarian, plus the action and spell effects |
+| `tests/smoke_combat.gd` | Headless check that every action and its animation runs |
+| `tests/smoke_shop.gd` | Headless check of the shop, the treasure rooms and the screen order |
 
-The UI is built in code with grey-box shapes so it runs without any art. To add sprites, replace the `ColorRect` placeholders in `combat_screen.gd` (look for "grey-box placeholder").
+The UI is built in code. The librarian and the action and spell effects use the sprites in `assets/sprites/`; enemies are still grey-box shapes. To give enemies sprites, replace the `ColorRect` placeholder in `combat_screen.gd` (look for "grey-box placeholder").
+
+Sprites are drawn at 2x (`PX` in `combat_screen.gd`). Animated effects are horizontal sprite sheets of equal-sized frames; the frame count is noted next to each one at the top of `combat_screen.gd`.
+
+## Testing
+
+```
+godot --headless --path . --script res://tests/smoke_combat.gd
+godot --headless --path . --script res://tests/smoke_shop.gd
+```
+
+Each prints `SMOKE OK` when it passes. `smoke_combat` checks that every action plays its animation, deals its damage and cleans up after itself. `smoke_shop` checks buying, the treasure rooms and which screen follows which floor. Tests don't write to the playtest CSV. With the Flatpak build, use `flatpak run org.godotengine.Godot` instead of `godot`.
 
 ## Changing the game
 
@@ -44,12 +62,15 @@ Most changes only need `scripts/data/game_data.gd`:
 - **Boss order:** the order of `BOSSES` decides which boss guards floors 3, 6, 9, 12 and 15.
 - **Story:** `INTRO_PAGES`, `FLOOR_NOTES`, `ENDING_PAGES`.
 - **Boss facts:** `BOSS_FACTS`. Keep them factual, say "alleged" for anything not decided in court, and list your sources.
+- **Starting spells:** `STARTING_SPELLS`.
+- **Shop:** prices and effects in `SHOP_ITEMS`. A new item also needs a branch in `shop_screen.gd` → `_buy()`.
+- **Treasure rooms:** buffs in `TREASURES`. A new one also needs a branch in `treasure_screen.gd` → `_take()`.
 
-Player numbers (damage, Ink, HP) are at the top of `scripts/ui/combat_screen.gd` and `scripts/game_state.gd`.
+Player numbers (damage, Ink, HP) are at the top of `scripts/ui/combat_screen.gd` and `scripts/game_state.gd`. Coins per floor are in `GameState.coins_for_floor()`.
 
 ## Playtest data
 
-Every fight, reward choice and boss fact screen adds a row to `slain_analytics.csv`:
+Every fight, shop purchase (`shop_buy`), shop exit with coins left (`shop_leave`), treasure choice (`treasure`) and boss fact screen adds a row to `slain_analytics.csv`:
 - Windows: `%APPDATA%\Godot\app_userdata\Slain\`
 - macOS: `~/Library/Application Support/Godot/app_userdata/Slain/`
 - Linux: `~/.local/share/godot/app_userdata/Slain/`
@@ -58,4 +79,8 @@ The game-over screen also shows the full path. Open the file in Google Sheets or
 
 ## Asset credits
 
-No external assets yet. The game uses Godot's default font and placeholder shapes. List every downloaded asset here and in the GDD.
+List every downloaded asset here and in the GDD. The game uses Godot's default font.
+
+| Asset | Source |
+|---|---|
+| `assets/sprites/*.png` (librarian, ink arrow, quill blade, bookmark shield, hyperbole burst, alliteration glyph, palindrome wave, recite blast, ink hit, glitch hit) | AI-generated pixel art, December 2026. Tool: TODO (name the tool used) |

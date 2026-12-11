@@ -18,6 +18,8 @@ const START_HP := 80
 const START_MAX_INK := 10
 const START_INK := 5
 const INK_PER_TURN := 2
+const START_COINS := 0
+const START_POTIONS := 3
 
 # ---- Current run (these change while playing) ----
 var floor_num: int = 1
@@ -25,6 +27,10 @@ var max_hp: int = START_HP
 var hp: int = START_HP
 var max_ink: int = START_MAX_INK
 var damage_bonus: int = 0
+var coins: int = START_COINS
+var potions: int = 0  # health potions in the bag, drunk during fights
+var armour: int = 0   # block the player starts every turn with
+var spells: Array = []  # spell ids in the dictionary; also the order of the spell buttons
 var bosses_defeated: Array = []
 var spells_seen: Dictionary = {}  # spell id -> true once its device has been explained
 
@@ -37,8 +43,26 @@ func new_run() -> void:
 	hp = START_HP
 	max_ink = START_MAX_INK
 	damage_bonus = 0
+	coins = START_COINS
+	potions = START_POTIONS
+	armour = 0
+	spells = GameData.STARTING_SPELLS.duplicate()
 	bosses_defeated.clear()
 	spells_seen.clear()
+
+
+## Coins for clearing floor n: more the higher you climb, double for a boss.
+## Example: floor 1 -> 13, floor 3 (boss) -> 38.
+func coins_for_floor(n: int) -> int:
+	var c: int = 10 + 3 * n
+	if GameData.is_boss_floor(n):
+		c *= 2
+	return c
+
+
+## One line of the player's stats, shown on the shop and treasure screens.
+func summary() -> String:
+	return "HP %d / %d   Coins %d   Potions %d   Max Ink %d   Damage +%d   Armour %d" % [hp, max_hp, coins, potions, max_ink, damage_bonus, armour]
 
 
 ## Builds the enemies for a floor. Every third floor is a boss.

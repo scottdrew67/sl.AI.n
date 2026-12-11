@@ -7,8 +7,9 @@ extends Control
 # moves to the next one when a screen says it's finished.
 #
 # The order of screens is:
-#   Title -> Intro story -> Combat -> (Boss fact, after boss floors only)
-#         -> Reward -> Combat -> ... -> Ending (after floor 15)
+#   Title -> Intro story -> Combat -> Shop -> Combat -> ...
+#   After a boss floor: Combat -> Boss fact -> Treasure room -> Combat -> ...
+#   After the floor 15 boss: Boss fact -> Ending
 #   If the player dies in combat -> Game Over -> Title or a new run
 #
 # How it works: every screen is a script that builds itself in code.
@@ -25,7 +26,8 @@ extends Control
 const TitleScreen := preload("res://scripts/ui/title_screen.gd")
 const StoryScreen := preload("res://scripts/ui/story_screen.gd")
 const CombatScreen := preload("res://scripts/ui/combat_screen.gd")
-const RewardScreen := preload("res://scripts/ui/reward_screen.gd")
+const ShopScreen := preload("res://scripts/ui/shop_screen.gd")
+const TreasureScreen := preload("res://scripts/ui/treasure_screen.gd")
 const FactScreen := preload("res://scripts/ui/fact_screen.gd")
 const GameOverScreen := preload("res://scripts/ui/game_over_screen.gd")
 
@@ -92,7 +94,7 @@ func _on_combat_won(boss_id: String) -> void:
 
 
 ## After a floor (and any boss fact): show the ending if this was the last
-## floor, otherwise show the reward screen.
+## floor, the treasure room after a boss, otherwise the shop.
 func _after_floor() -> void:
 	if GameState.floor_num >= GameData.MAX_FLOOR:
 		Analytics.log_event("run_won", {"floor": GameState.floor_num, "player_hp": GameState.hp})
@@ -101,12 +103,16 @@ func _after_floor() -> void:
 		s.finished.connect(show_title)
 		_swap(s)
 		return
-	var r = RewardScreen.new()
+	var r
+	if GameData.is_boss_floor(GameState.floor_num):
+		r = TreasureScreen.new()
+	else:
+		r = ShopScreen.new()
 	r.finished.connect(_on_reward_done)
 	_swap(r)
 
 
-## The player picked a reward: go up one floor and start the next fight.
+## The player left the shop or took a treasure: go up one floor and fight.
 func _on_reward_done() -> void:
 	GameState.floor_num += 1
 	show_combat()

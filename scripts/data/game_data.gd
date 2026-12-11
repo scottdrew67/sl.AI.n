@@ -192,6 +192,39 @@ const SPELLS := {
 	},
 }
 
+# The spells in the librarian's dictionary at the start of every run.
+# The others are found in treasure rooms after each boss.
+const STARTING_SPELLS := ["alliteration"]
+
+# ---------------------------------------------------------------- shop
+# The shop appears after every normal (non-boss) floor. Coins come from
+# winning fights (see GameState.coins_for_floor). The player can buy as many
+# of each item as they can afford. "desc" shows "value" where it says %d.
+#   potion    - HP healed when drunk in a fight (kept in the bag until then)
+#   inkwell   - extra max Ink
+#   armour    - block the player starts every turn with
+#   whetstone - extra damage on every attack
+# To ADD an item: add an entry here AND a branch in shop_screen.gd -> _buy().
+const SHOP_ITEMS := {
+	"potion": {"name": "Health potion", "price": 15, "value": 25, "desc": "Heals %d HP. Drink it in a fight; it doesn't end your turn."},
+	"inkwell": {"name": "Ink well", "price": 30, "value": 2, "desc": "+%d max Ink."},
+	"armour": {"name": "Leather-bound armour", "price": 40, "value": 2, "desc": "Start every turn with +%d block."},
+	"whetstone": {"name": "Whetstone", "price": 35, "value": 2, "desc": "+%d damage on every attack."},
+}
+
+# ---------------------------------------------------------------- treasure
+# After each boss, a treasure room offers a new spell (while any are left to
+# learn) plus strong buffs picked at random from this list. The player takes ONE.
+# "desc" shows "value" where it says %d.
+# To ADD a treasure: add an entry here AND a branch in treasure_screen.gd -> _take().
+const TREASURES := {
+	"vitality": {"name": "Gilded Binding", "value": 15, "desc": "+%d max HP, and heal that much."},
+	"edge": {"name": "Tempered Nib", "value": 3, "desc": "+%d damage on every attack."},
+	"reservoir": {"name": "Bottomless Inkpot", "value": 3, "desc": "+%d max Ink."},
+	"plating": {"name": "Hardcover Plating", "value": 3, "desc": "Start every turn with +%d block."},
+	"satchel": {"name": "Apothecary's Satchel", "value": 3, "desc": "%d health potions for your bag."},
+}
+
 # Public-domain lines for the Recite typing attack.
 # Lines for the Recite typing attack. One is picked at random each time.
 # Only use works published before 1929 (public domain) so there are no
