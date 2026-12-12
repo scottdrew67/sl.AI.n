@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dhnti7r02vqr6"
-path="res://.godot/imported/librarian.png-09c5e73d5428abe4453a9c51c31bbeaa.ctex"
+uid="uid://cpgr3hyu3movg"
+path="res://.godot/imported/librarian_sword.png-673ebbb5a7946181ae646954ec355f85.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/sprites/librarian.png"
-dest_files=["res://.godot/imported/librarian.png-09c5e73d5428abe4453a9c51c31bbeaa.ctex"]
+source_file="res://assets/sprites/librarian/librarian_sword.png"
+dest_files=["res://.godot/imported/librarian_sword.png-673ebbb5a7946181ae646954ec355f85.ctex"]
 
 [params]
 

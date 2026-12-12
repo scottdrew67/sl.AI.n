@@ -11,7 +11,7 @@ Built with Godot 4.3 or later, using the Compatibility renderer.
 
 ## How to play
 
-- **Click an enemy** to target it. The gold border shows your target.
+- **Click an enemy** to target it. The gold arrow and gold nameplate show your target; a sword icon marks the front enemy.
 - You start with a sword, a bow, 3 health potions and a dictionary (your spellbook) holding one spell, **Alliteration**.
 - Each turn, pick a tab from the menu, Pokémon style: **Attack**, **Dictionary** or **Bag**. Then pick an action, or **Back** (Esc) to return. The number keys match the numbers on the buttons.
   - **Attack → Strike** (sword, melee) only reaches the enemy at the **front** (leftmost).
@@ -21,7 +21,7 @@ Built with Godot 4.3 or later, using the Compatibility renderer.
 - **Dictionary** spells cost Ink and are named after literary devices. Hover over one to learn the device.
   - **Hyperbole** is free and doesn't end your turn: it doubles your next attack.
   - **Recite** opens a typing challenge with a public-domain line. Accuracy sets the damage.
-- Each enemy card shows what it will do next, plus its resistances and weaknesses.
+- Everyone stands on the floor with a nameplate above them: name, HP bar (it drains with every hit) and, for enemies, what they'll do next. Hover over an enemy for its resistances and weaknesses. Your HP, Ink and statuses are in the bottom-right corner.
 - Winning a fight earns coins (double for a boss). After every normal floor, the **shop** sells potions, ink wells, armour and whetstones. Armour gives you block at the start of every turn.
 - After every boss, an archive record gives real facts about the company behind that model. This is the serious game element.
 - Then the boss's **treasure room** offers three chests: a new spell for your dictionary (while there are any left to learn) and two strong buffs. You take one.
@@ -37,7 +37,7 @@ Built with Godot 4.3 or later, using the Compatibility renderer.
 | `scripts/data/game_data.gd` | **All content**: enemies, bosses, spells, quotes, story text, boss facts |
 | `scripts/combat/enemy.gd` | One enemy's stats, moves and intent |
 | `scripts/ui/*.gd` | One script per screen, plus `ui.gd` helpers for colours and widgets |
-| `assets/sprites/` | All the pixel art: characters and effects at the top level, plus `enemies/`, `bosses/`, `backgrounds/`, `ui/` (frames, buttons, bars), `icons/`, `items/`, `fx/` and `title/` |
+| `assets/sprites/` | All the pixel art: action and spell effects at the top level, the librarian's animation sheets in `librarian/`, plus `enemies/`, `bosses/`, `backgrounds/`, `ui/` (frames, buttons, bars), `icons/`, `items/`, `fx/` and `title/` |
 | `tests/smoke_combat.gd` | Headless check that every action and its animation runs |
 | `tests/smoke_shop.gd` | Headless check of the shop, the treasure rooms and the screen order |
 
@@ -47,6 +47,7 @@ The UI is built in code, and every piece of it is pixel art from `assets/sprites
 - **Enemies:** `enemies/<id>.png` (48x48, facing left). **Bosses:** `bosses/boss_<id>.png` (64x64), e.g. `bosses/boss_llama.png`. They are picked up automatically; a boss without a sprite shows as a box in its colour.
 - **Icons:** spells, shop items and treasures name theirs with an `"icon"` key in `game_data.gd`.
 - **Animated effects:** horizontal sprite sheets of equal-sized frames. The frame count is noted next to each one at the top of `combat_screen.gd`.
+- **The librarian:** `librarian/` holds her animations (idle, walk, sword, bow, cast, defend, hurt, drink): 64x64 frames, facing right, feet on the same spot in every frame. `LIB` at the top of `combat_screen.gd` lists each sheet's frame count and speed. Attacks land on frame 4 (`LIB_IMPACT_FRAME`). To strike, she walks to the front enemy and back.
 
 ## Testing
 
@@ -87,6 +88,7 @@ List every downloaded asset here and in the GDD. The game uses Godot's default f
 
 | Asset | Source |
 |---|---|
-| `assets/sprites/*.png` (librarian, ink arrow, quill blade, bookmark shield, hyperbole burst, alliteration glyph, palindrome wave, recite blast, ink hit, glitch hit) | AI-generated pixel art, December 2026. Tool: TODO (name the tool used) |
+| `assets/sprites/*.png` (ink arrow, quill blade, bookmark shield, hyperbole burst, alliteration glyph, palindrome wave, recite blast, ink hit, glitch hit) | AI-generated pixel art, December 2026. Tool: TODO (name the tool used). The quill blade is no longer used in game (the sword is in her animations) but is kept as reference art for prompts. |
+| `assets/sprites/librarian/` (her animation sheets) | AI-generated pixel art, December 2026. Tool: TODO (name the tool used) |
 | `assets/sprites/enemies/`, `backgrounds/`, `ui/`, `icons/`, `items/`, `fx/`, `title/` | AI-generated pixel art, December 2026. Tool: TODO (name the tool used) |
 | `assets/sprites/bosses/` (when added) | AI-generated pixel-art parodies of the AI companies' logos. The logos are trademarks of their owners and are used here for commentary in a non-commercial coursework project. |
