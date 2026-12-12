@@ -38,8 +38,6 @@ const SCALE := 2
 # pixels]. The border keeps its shape; the middle stretches (9-slice).
 const FRAME_PANEL := ["ui/panel.png", 12]
 const FRAME_PARCHMENT := ["ui/panel_parchment.png", 12]
-const FRAME_ENEMY := ["ui/card_enemy.png", 12]
-const FRAME_TARGET := ["ui/card_target.png", 12]
 const FRAME_BOSS := ["ui/card_boss.png", 16]
 const FRAME_LOG := ["ui/log_panel.png", 8]
 

@@ -42,9 +42,7 @@ const TypingChallenge := preload("res://scripts/ui/typing_challenge.gd")
 
 # ---- Pixel-art sprites (assets/sprites). Sheets are one row of equal frames;
 # the number after each sheet is its frame count, used by _sprite().
-const LIBRARIAN := preload("res://assets/sprites/librarian.png")
 const INK_ARROW := preload("res://assets/sprites/ink_arrow.png")          # points right
-const QUILL_BLADE := preload("res://assets/sprites/quill_blade.png")      # points up, grip at bottom
 const PALINDROME_WAVE := preload("res://assets/sprites/palindrome_wave.png")
 const ALLITERATION_GLYPH := preload("res://assets/sprites/alliteration_glyph.png")  # 4 frames
 const BOOKMARK_SHIELD := preload("res://assets/sprites/bookmark_shield.png")        # 4 frames
@@ -60,6 +58,40 @@ const DELETED := preload("res://assets/sprites/fx/deleted.png")                 
 const TARGET_MARKER := preload("res://assets/sprites/fx/target_marker.png")         # 4 frames, loops
 # Sprites are drawn this many times their pixel size (48 px art -> 96 px on screen).
 const PX := 2.0
+
+# ---- The librarian's animations (assets/sprites/librarian/). Every frame is
+# 64x64 with her feet on the same spot, facing right.
+# name -> [sheet, frame count, frames per second]. idle and walk loop; the
+# others play once and go back to idle.
+const LIB := {
+	"idle": [preload("res://assets/sprites/librarian/librarian_idle.png"), 4, 4.0],
+	"walk": [preload("res://assets/sprites/librarian/librarian_walk.png"), 6, 10.0],
+	"sword": [preload("res://assets/sprites/librarian/librarian_sword.png"), 6, 12.0],
+	"bow": [preload("res://assets/sprites/librarian/librarian_bow.png"), 5, 10.0],
+	"cast": [preload("res://assets/sprites/librarian/librarian_cast.png"), 5, 10.0],
+	"defend": [preload("res://assets/sprites/librarian/librarian_defend.png"), 3, 8.0],
+	"hurt": [preload("res://assets/sprites/librarian/librarian_hurt.png"), 3, 10.0],
+	"drink": [preload("res://assets/sprites/librarian/librarian_drink.png"), 4, 8.0],
+}
+const LIB_LOOPING := ["idle", "walk"]
+const LIB_FRAME := 64
+# The frame (counting from 1) where each action lands: the sword hits, the
+# arrow leaves the bow, the spell leaves the book.
+const LIB_IMPACT_FRAME := 4
+# Characters on the stage (the librarian, enemies, bosses) are drawn this many
+# times their pixel size: bigger than the effects (PX), Pokémon style.
+const STAGE_PX := 3.0
+# Her frames are empty above row 14 except when the sword goes up, so her slot
+# on the stage starts there (the nameplate sits just above her head) and the
+# sprite pokes out above the slot only mid-swing.
+const LIB_HEAD := 14
+# Where her bow and book are at the impact frame, in frame pixels from the
+# centre of her slot (multiplied by STAGE_PX where it's used).
+const LIB_HAND := Vector2(18, -3)
+# Height of the floor strip the characters stand on.
+const FLOOR_H := 28
+# How fast she walks to the front enemy and back (pixels per second).
+const WALK_SPEED := 700.0
 # Icons (assets/sprites/) on the menu tabs and the non-spell action buttons.
 # Spell icons come from GameData.SPELLS -> "icon".
 const TAB_ICONS := {"attack": "icons/sword.png", "dictionary": "icons/dictionary.png", "bag": "icons/bag.png"}
@@ -99,9 +131,14 @@ var turn: int = 1
 # disabled while busy so the player can't act twice.
 var busy: bool = false
 var finished_fight: bool = false
-# The player's sprite. Lives in the player panel, so it survives _refresh()
-# rebuilding the enemy cards, which makes it safe to animate.
-var portrait: TextureRect
+# The librarian's spot on the stage: a fixed slot holding her sprite. Effects
+# aim at it (arrows leave from it, enemy hits land on it).
+var portrait: Control
+# The librarian's animated sprite inside the slot. lib_atlas picks the frame;
+# lib_tween steps through the frames (see _lib_play()).
+var lib_sprite: TextureRect
+var lib_atlas: AtlasTexture
+var lib_tween: Tween
 # Ink is the mana for spells. It resets to START_INK each fight.
 var ink: int = 0
 var block: int = 0
@@ -119,12 +156,21 @@ var stats: Dictionary = {
 
 # ---- References to parts of the screen, so _refresh() can update them ----
 var enemy_row: HBoxContainer
+# One entry per enemy (same order as enemies): its sprite and nameplate parts
+# on the stage. Built once by _enemy_unit(), updated in place by _refresh(),
+# so HP bars can slide down and effects always know where an enemy stands.
+var units: Array = []
+# The librarian's nameplate above her on the stage (see _nameplate()).
+var mc_plate: Dictionary = {}
+# Nameplate borders: grey, or gold on the current target.
+var plate_normal: StyleBoxFlat
+var plate_target: StyleBoxFlat
 var log_box: RichTextLabel
 var hp_bar: ProgressBar
 var hp_text: Label
 var ink_bar: ProgressBar
 var ink_text: Label
-var status_box: VBoxContainer  # one icon + text row per status, rebuilt by _refresh()
+var status_box: GridContainer  # icon + text per status, two columns, rebuilt by _refresh()
 var smog_fx: TextureRect       # looping smog over the portrait while Smog burns
 var turn_label: Label
 var buttons: Dictionary = {}    # action id -> its Button
@@ -159,8 +205,9 @@ func _ready() -> void:
 
 
 ## Builds the whole screen in code. Layout, top to bottom:
-##   top bar (floor + turn) / player panel + enemy cards / action buttons / combat log
-## Enemy and boss sprites are loaded by _enemy_card() from assets/sprites/.
+##   top bar (floor + turn) / the stage (librarian + enemies on the floor) /
+##   action menu / combat log + the librarian's stats (bottom-right)
+## Enemy and boss sprites are loaded by _enemy_unit() from assets/sprites/.
 func _build_ui() -> void:
 	var margin := MarginContainer.new()
 	for side in ["left", "right", "top", "bottom"]:
@@ -181,48 +228,84 @@ func _build_ui() -> void:
 	top.add_child(turn_label)
 	root.add_child(top)
 
-	# Middle: player on the left, enemies on the right
-	var middle := HBoxContainer.new()
-	middle.add_theme_constant_override("separation", 24)
-	middle.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_child(middle)
+	# The stage, Pokémon style: the librarian on the left and the enemies on
+	# the right, standing on a floor strip, each with a nameplate above them.
+	plate_normal = _plate_style(UI.MUTED.darkened(0.3))
+	plate_target = _plate_style(UI.GOLD)
+	var stage := Control.new()
+	stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stage.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(stage)
+	var floor_strip := ColorRect.new()
+	floor_strip.color = Color(UI.BG, 0.75)
+	floor_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stage.add_child(floor_strip)
+	floor_strip.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	floor_strip.offset_top = -FLOOR_H
+	var floor_edge := ColorRect.new()  # a faint line along the floor's front edge
+	floor_edge.color = Color(UI.MUTED, 0.35)
+	floor_edge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	floor_strip.add_child(floor_edge)
+	floor_edge.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	floor_edge.offset_bottom = 2
 
-	var player := UI.panel()
-	player.custom_minimum_size.x = 280
-	var pbox := VBoxContainer.new()
-	pbox.add_theme_constant_override("separation", 6)
-	player.add_child(pbox)
-	pbox.add_child(UI.label("THE LIBRARIAN", 22, UI.PAPER))
-	portrait = TextureRect.new()
-	portrait.texture = LIBRARIAN
-	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	portrait.custom_minimum_size = Vector2(LIBRARIAN.get_size()) * PX
-	pbox.add_child(UI.centered(portrait))
-	# Smog hangs over the portrait while Grok's Turbine Smog burns (_refresh() shows it).
+	var stage_row := HBoxContainer.new()
+	stage_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stage.add_child(stage_row)
+	stage_row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	stage_row.offset_left = 40
+	stage_row.offset_right = -40
+	stage_row.offset_bottom = -FLOOR_H / 2.0  # feet stand halfway into the floor strip
+
+	# The librarian: her nameplate, then a fixed slot with her 64x64 frames at
+	# STAGE_PX, starting LIB_HEAD rows down so the nameplate sits over her head.
+	var mc := VBoxContainer.new()
+	mc.alignment = BoxContainer.ALIGNMENT_END
+	mc.size_flags_vertical = Control.SIZE_SHRINK_END
+	mc.add_theme_constant_override("separation", 4)
+	mc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mc_plate = _nameplate("THE LIBRARIAN", UI.PAPER, 220, GameState.max_hp, GameState.hp)
+	mc.add_child(mc_plate["box"])
+	portrait = Control.new()
+	portrait.custom_minimum_size = Vector2(LIB_FRAME, LIB_FRAME - LIB_HEAD) * STAGE_PX
+	portrait.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lib_atlas = AtlasTexture.new()
+	lib_sprite = TextureRect.new()
+	lib_sprite.texture = lib_atlas
+	lib_sprite.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	lib_sprite.stretch_mode = TextureRect.STRETCH_SCALE
+	lib_sprite.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lib_sprite.size = Vector2(LIB_FRAME, LIB_FRAME) * STAGE_PX
+	lib_sprite.position.y = -LIB_HEAD * STAGE_PX
+	portrait.add_child(lib_sprite)
+	mc.add_child(portrait)
+	stage_row.add_child(mc)
+	_lib_play("idle")
+	# Smog hangs around her feet while Grok's Turbine Smog burns (_refresh() shows it).
 	smog_fx = _sheet_rect(SMOG_CLOUD, 4)
 	smog_fx.position = Vector2((portrait.custom_minimum_size.x - smog_fx.size.x) / 2.0, portrait.custom_minimum_size.y - smog_fx.size.y)
 	smog_fx.visible = false
 	smog_fx.modulate.a = 0.6  # see-through, so the librarian still shows behind it
 	portrait.add_child(smog_fx)
 	_animate_frames(smog_fx, 4, 0.8, 0)  # 0 loops = forever; stops when the screen closes
-	# HP and Ink, Pokémon style: icon, bar, numbers on one row each.
-	hp_text = UI.label("", 16)
-	hp_bar = UI.bar(GameState.max_hp, GameState.hp, UI.INK)
-	pbox.add_child(_bar_row("icons/heart.png", hp_bar, hp_text))
-	ink_text = UI.label("", 16)
-	ink_bar = UI.bar(GameState.max_ink, ink, UI.AI)
-	pbox.add_child(_bar_row("icons/ink_drop.png", ink_bar, ink_text))
-	status_box = VBoxContainer.new()
-	status_box.add_theme_constant_override("separation", 2)
-	pbox.add_child(status_box)
-	middle.add_child(player)
 
+	var gap := Control.new()
+	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stage_row.add_child(gap)
+
+	# The enemies, front (index 0) nearest the librarian.
 	enemy_row = HBoxContainer.new()
-	enemy_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	enemy_row.add_theme_constant_override("separation", 18)
-	enemy_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	middle.add_child(enemy_row)
+	enemy_row.size_flags_vertical = Control.SIZE_SHRINK_END
+	enemy_row.add_theme_constant_override("separation", 28)
+	enemy_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stage_row.add_child(enemy_row)
+	for i in enemies.size():
+		units.append(_enemy_unit(enemies[i], i))
+		enemy_row.add_child(units[i]["root"])
+	# The stage is a plain Control, so tell the layout how tall the characters are.
+	stage.custom_minimum_size.y = stage_row.get_combined_minimum_size().y + FLOOR_H / 2.0 + 4
 
 	# Action menu, Pokémon style. One row per menu, only one visible at a time
 	# (_show_menu() switches): the main menu's tabs, then each tab's actions + Back.
@@ -253,9 +336,13 @@ func _build_ui() -> void:
 		menu_rows[m] = row
 	_show_menu("")
 
-	# Combat log
+	# Bottom: the combat log, and the librarian's stats in the bottom-right corner.
+	var bottom := HBoxContainer.new()
+	bottom.add_theme_constant_override("separation", 16)
+	root.add_child(bottom)
 	var log_panel := UI.panel(UI.FRAME_LOG)
 	log_panel.custom_minimum_size.y = 130  # tests/smoke_layout.gd checks the screen still fits 720 px
+	log_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	log_box = RichTextLabel.new()
 	log_box.bbcode_enabled = true
 	log_box.scroll_following = true
@@ -263,10 +350,29 @@ func _build_ui() -> void:
 	log_box.add_theme_font_size_override("bold_font_size", 17)
 	log_box.add_theme_color_override("default_color", UI.PAPER)
 	log_panel.add_child(log_box)
-	root.add_child(log_panel)
+	bottom.add_child(log_panel)
+
+	var stats_panel := UI.panel()
+	stats_panel.custom_minimum_size.x = 440
+	var sbox := VBoxContainer.new()
+	sbox.add_theme_constant_override("separation", 6)
+	stats_panel.add_child(sbox)
+	# HP and Ink, Pokémon style: icon, bar, numbers on one row each.
+	hp_text = UI.label("", 16)
+	hp_bar = UI.bar(GameState.max_hp, GameState.hp, UI.INK)
+	sbox.add_child(_bar_row("icons/heart.png", hp_bar, hp_text))
+	ink_text = UI.label("", 16)
+	ink_bar = UI.bar(GameState.max_ink, ink, UI.AI)
+	sbox.add_child(_bar_row("icons/ink_drop.png", ink_bar, ink_text))
+	status_box = GridContainer.new()
+	status_box.columns = 2
+	status_box.add_theme_constant_override("h_separation", 14)
+	status_box.add_theme_constant_override("v_separation", 2)
+	sbox.add_child(status_box)
+	bottom.add_child(stats_panel)
 
 
-## One row of the player panel: an icon, a bar filling the space, the numbers.
+## One row of the stats box: an icon, a bar filling the space, the numbers.
 func _bar_row(icon_path: String, bar: ProgressBar, numbers: Label) -> HBoxContainer:
 	var row := UI.with_icon(icon_path, bar)
 	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -330,35 +436,35 @@ func _cost(id: String) -> int:
 
 # ------------------------------------------------------------------ drawing
 
-## Redraws everything that can change: HP, Ink, statuses, enemy cards and
-## which buttons are greyed out. Call it after anything changes.
+## Updates everything that can change: HP and Ink (bars slide to their new
+## values), statuses, the enemies' nameplates and which buttons are greyed out.
+## Nothing is rebuilt, so it's cheap: call it after anything changes.
 func _refresh() -> void:
 	turn_label.text = "Turn %d" % turn
-	hp_bar.max_value = GameState.max_hp
-	hp_bar.value = GameState.hp
+	_set_bar(hp_bar, GameState.max_hp, GameState.hp)
 	hp_text.text = "%d/%d" % [GameState.hp, GameState.max_hp]  # the heart icon says it's HP
-	ink_bar.max_value = GameState.max_ink
-	ink_bar.value = ink
+	_set_bar(mc_plate["bar"], GameState.max_hp, GameState.hp)
+	mc_plate["numbers"].text = hp_text.text
+	_set_bar(ink_bar, GameState.max_ink, ink)
 	ink_text.text = "%d/%d" % [ink, GameState.max_ink]  # the ink-drop icon says it's Ink
 	var statuses: Array = []  # [icon, text] pairs
 	if block > 0:
 		statuses.append(["icons/shield.png", "Block %d" % block])
 	if burn_turns > 0:
-		statuses.append(["icons/smog.png", "Smog: %d dmg, %d turns" % [burn_damage, burn_turns]])
+		statuses.append(["icons/smog.png", "Smog %d dmg, %d turns" % [burn_damage, burn_turns]])
 	if hyperbole:
-		statuses.append(["icons/hyperbole.png", "Hyperbole ready (x2)"])
+		statuses.append(["icons/hyperbole.png", "Next attack x2"])
 	if GameState.damage_bonus > 0:
 		statuses.append(["icons/sword.png", "Damage +%d" % GameState.damage_bonus])
 	UI.clear(status_box)
 	for s in statuses:
-		status_box.add_child(UI.with_icon(s[0], UI.label(s[1], 16, UI.MUTED)))
+		status_box.add_child(UI.with_icon(s[0], UI.label(s[1], 15, UI.MUTED)))
 	smog_fx.visible = burn_turns > 0
 
 	_fix_target()
-	UI.clear(enemy_row)
 	var front: int = _front()
 	for i in enemies.size():
-		enemy_row.add_child(_enemy_card(enemies[i], i, i == front))
+		_update_unit(enemies[i], units[i], i == target and enemies[i].is_alive(), i == front)
 
 	for m in tabs:
 		tabs[m].text = "%d  %s" % [MENU_ORDER.find(m) + 1, _tab_label(m)]
@@ -377,23 +483,13 @@ func _refresh() -> void:
 
 
 # -------------------------------------------------------------- animations
-## Impact pulse. Uses scale, not position: containers own their children's
-## position and would snap it back. Always returns to scale 1, so overlapping
-## calls can't leave it stuck mid-pulse.
-func _shake(node: Control) -> void:
-	node.pivot_offset = node.size / 2.0  # pulse from the centre, not the top-left corner
-	var t := create_tween()
-	t.tween_property(node, "scale", Vector2(1.15, 1.15), 0.05)
-	t.tween_property(node, "scale", Vector2(0.85, 0.85), 0.05)
-	t.tween_property(node, "scale", Vector2.ONE, 0.08)
-
 ## Tints a Control, then fades back to normal. Values above 1 brighten (a glow).
 func _flash(node: Control, color: Color) -> void:
 	node.modulate = color
 	create_tween().tween_property(node, "modulate", Color.WHITE, 0.3)
 
-## A number that floats up over a Control and fades out. It is parented to this
-## screen, so it survives _refresh() rebuilding the enemy cards.
+## A number that floats up over a Control and fades out. It is parented to the
+## screen itself, so it's drawn on top of everything.
 func _damage_popup(text: String, over: Control, color: Color) -> void:
 	var popup := UI.nowrap(UI.label(text, 26, color))
 	add_child(popup)
@@ -408,11 +504,10 @@ func _damage_popup(text: String, over: Control, color: Color) -> void:
 func _center_of(c: Control) -> Vector2:
 	return c.global_position - global_position + c.size / 2.0
 
-## An enemy's card. Its index matches the enemies array because _refresh() adds
-## cards in order. Cards are only rebuilt by _refresh(), which player actions
-## don't call until all their animations have finished.
-func _card(e: Enemy) -> Control:
-	return enemy_row.get_child(enemies.find(e))
+## An enemy's sprite on the stage: where its hits, effects and damage numbers
+## play. Enemies are built once per fight, so it never moves or changes.
+func _body(e: Enemy) -> Control:
+	return units[enemies.find(e)]["sprite"]
 
 ## A sprite (not yet added anywhere) showing a sheet's first frame, drawn at
 ## PX size. Use _animate_frames() to play the sheet.
@@ -441,7 +536,7 @@ func _sprite(tex: Texture2D, center: Vector2, frames: int = 1) -> TextureRect:
 
 ## Steps a sheet sprite through all its frames in `duration` seconds, `loops`
 ## times (0 = forever). The tween belongs to the sprite, so it stops when the
-## sprite is deleted (e.g. when _refresh() rebuilds the enemy cards).
+## sprite is deleted (or the combat screen closes).
 func _animate_frames(s: TextureRect, frames: int, duration: float, loops: int = 1) -> Tween:
 	var atlas: AtlasTexture = s.texture
 	var fw: float = atlas.region.size.x
@@ -464,43 +559,142 @@ func _move(s: TextureRect, to: Vector2, duration: float) -> void:
 	await t.finished
 
 
-## Builds one enemy's card: name, sprite, HP bar, resistances, next move and
-## description. The gold frame and bobbing arrow mark the current target;
-## bosses get the ornate frame and a crown.
-func _enemy_card(e: Enemy, index: int, is_front: bool) -> Control:
-	var selected: bool = index == target and e.is_alive()
-	var frame_def: Array = UI.FRAME_ENEMY
-	if e.is_boss:
-		frame_def = UI.FRAME_BOSS
-	elif selected:
-		frame_def = UI.FRAME_TARGET
-	var card := UI.panel(frame_def)
-	card.custom_minimum_size.x = 300 if e.is_boss else 220
-	card.mouse_filter = Control.MOUSE_FILTER_STOP
-	card.gui_input.connect(_on_card_input.bind(index))
-	card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+## Plays one of the librarian's animations (a name in LIB). idle and walk loop;
+## the others play once, then she goes back to idle. Starting a new one stops
+## the old one. To wait for the moment an action lands: await _lib_impact(name).
+func _lib_play(anim: String) -> void:
+	var sheet: Texture2D = LIB[anim][0]
+	var frames: int = LIB[anim][1]
+	var fps: float = LIB[anim][2]
+	var looping: bool = anim in LIB_LOOPING
+	lib_atlas.atlas = sheet
+	lib_atlas.region = Rect2(0, 0, LIB_FRAME, LIB_FRAME)
+	if lib_tween:
+		lib_tween.kill()
+	# Bound to the sprite, so it stops when the combat screen closes.
+	lib_tween = lib_sprite.create_tween().set_loops(0 if looping else 1)
+	lib_tween.tween_method(
+		func(f: float) -> void: lib_atlas.region = Rect2(mini(int(f), frames - 1) * LIB_FRAME, 0, LIB_FRAME, LIB_FRAME),
+		0.0, float(frames), frames / fps)
+	if not looping:
+		lib_tween.finished.connect(_lib_play.bind("idle"))
 
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 6)
+
+## Waits from the start of an animation until its impact frame (LIB_IMPACT_FRAME).
+func _lib_impact(anim: String) -> void:
+	await get_tree().create_timer((LIB_IMPACT_FRAME - 1) / float(LIB[anim][2])).timeout
+
+
+## Waits for an animation's frames after the impact frame to finish.
+func _lib_rest(anim: String) -> void:
+	var after: int = int(LIB[anim][1]) - (LIB_IMPACT_FRAME - 1)
+	await get_tree().create_timer(after / float(LIB[anim][2])).timeout
+
+
+## A stand-in for the librarian on top of the whole screen, exactly over her
+## spot on the stage, showing the same frames (it shares lib_atlas). Used to
+## walk her across the screen: the real sprite is hidden meanwhile, because the
+## stage's layout would pin it in place and the enemies would be drawn over it.
+func _lib_stand_in() -> TextureRect:
+	var s := TextureRect.new()
+	s.texture = lib_atlas
+	s.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	s.stretch_mode = TextureRect.STRETCH_SCALE
+	s.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	s.size = lib_sprite.size
+	s.position = lib_sprite.global_position - global_position
+	add_child(s)
+	lib_sprite.visible = false
+	return s
+
+
+## Walks the stand-in to x (its left edge, in screen pixels), facing the way it goes.
+func _lib_walk(s: TextureRect, to_x: float) -> void:
+	s.flip_h = to_x < s.position.x
+	_lib_play("walk")
+	var t := create_tween()
+	t.tween_property(s, "position:x", to_x, absf(to_x - s.position.x) / WALK_SPEED)
+	await t.finished
+	s.flip_h = false
+
+
+## A nameplate border: a crisp 2 px line round a dark, slightly see-through box.
+func _plate_style(border: Color) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = Color(UI.BG, 0.85)
+	s.border_color = border
+	s.set_border_width_all(2)
+	s.set_content_margin_all(6)
+	return s
+
+
+## A small box shown above a character on the stage: its name, then its HP bar
+## with the numbers beside it. Returns its parts so _refresh() can update them:
+## "box", "col" (add more lines here), "name_row", "bar", "numbers".
+func _nameplate(title: String, color: Color, width: int, max_hp: int, hp: int) -> Dictionary:
+	var box := PanelContainer.new()
+	box.custom_minimum_size.x = width
+	box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card.add_child(box)
-
-	# Name row: a crown for a boss, a bobbing gold arrow on the target.
+	box.add_theme_stylebox_override("panel", plate_normal)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 2)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(col)
 	var name_row := HBoxContainer.new()
-	name_row.add_theme_constant_override("separation", 6)
+	name_row.add_theme_constant_override("separation", 4)
 	name_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	name_row.add_child(UI.nowrap(UI.label(title, 16, color)))
+	col.add_child(name_row)
+	var bar := UI.bar(max_hp, hp, UI.INK)
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var numbers := UI.nowrap(UI.label("%d/%d" % [hp, max_hp], 14))
+	numbers.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var bar_row := HBoxContainer.new()
+	bar_row.add_theme_constant_override("separation", 6)
+	bar_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bar_row.add_child(bar)
+	bar_row.add_child(numbers)
+	col.add_child(bar_row)
+	return {"box": box, "col": col, "name_row": name_row, "bar": bar, "numbers": numbers}
+
+
+## One enemy on the stage, built once per fight: a bobbing gold arrow (shown
+## on the target), its nameplate (with its next move under the bar), and its
+## sprite standing on the floor. Click it to target it; hover over it to see its
+## resistances and description. Returns its parts (see units).
+func _enemy_unit(e: Enemy, index: int) -> Dictionary:
+	var root := VBoxContainer.new()
+	root.alignment = BoxContainer.ALIGNMENT_END
+	root.size_flags_vertical = Control.SIZE_SHRINK_END
+	root.add_theme_constant_override("separation", 4)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	root.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	root.gui_input.connect(_on_card_input.bind(index))
+	var tip: Array = []
+	if _resist_text(e) != "":
+		tip.append(_resist_text(e))
+	if e.blurb != "":
+		tip.append(e.blurb)
+	root.tooltip_text = "\n".join(PackedStringArray(tip))
+
+	var marker := _sheet_rect(TARGET_MARKER, 4)
+	marker.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	root.add_child(marker)
+	_animate_frames(marker, 4, 0.6, 0)  # loops for the whole fight; _refresh() hides it
+
+	var u := _nameplate(e.display_name, e.color.lightened(0.3), 240 if e.is_boss else 200, e.max_hp, e.hp)
+	# A crown for a boss; a sword on the front enemy (the only one Strike reaches).
 	if e.is_boss:
-		name_row.add_child(UI.icon("icons/boss_crown.png"))
-	if selected:
-		var marker := _sheet_rect(TARGET_MARKER, 4)
-		name_row.add_child(marker)
-		_animate_frames(marker, 4, 0.6, 0)  # loops until _refresh() rebuilds the card
-	var tag: String = "FRONT  " if is_front and not e.is_boss else ""
-	var name_label := UI.label(tag + e.display_name, 22 if e.is_boss else 19, e.color.lightened(0.3))
-	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL  # lets a long name wrap
-	name_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	name_row.add_child(name_label)
-	box.add_child(name_row)
+		var crown := UI.icon("icons/boss_crown.png")
+		u["name_row"].add_child(crown)
+		u["name_row"].move_child(crown, 0)
+	var front_icon := UI.icon("icons/sword.png")
+	u["name_row"].add_child(front_icon)
+	var intent := UI.label("", 14, UI.INK.lightened(0.25))
+	u["col"].add_child(intent)
+	root.add_child(u["box"])
 
 	var sprite: Control
 	var path: String = "%senemies/%s.png" % [UI.SPRITES, e.id]
@@ -511,37 +705,55 @@ func _enemy_card(e: Enemy, index: int, is_front: bool) -> Control:
 		tr.texture = load(path)
 		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		tr.custom_minimum_size = tr.texture.get_size() * PX
+		tr.custom_minimum_size = tr.texture.get_size() * STAGE_PX
 		sprite = tr
 	else:
 		# No sprite yet (e.g. a boss before its art is added): a box in its colour.
 		var placeholder := ColorRect.new()
 		placeholder.color = e.color
-		placeholder.custom_minimum_size = Vector2(120, 120) if e.is_boss else Vector2(96, 96)
+		placeholder.custom_minimum_size = Vector2(64, 64) * STAGE_PX if e.is_boss else Vector2(48, 48) * STAGE_PX
 		sprite = placeholder
+	sprite.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	sprite.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var sprite_holder := UI.centered(sprite)
-	sprite_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(sprite_holder)
+	root.add_child(sprite)
 
+	u["root"] = root
+	u["marker"] = marker
+	u["front_icon"] = front_icon
+	u["intent"] = intent
+	u["sprite"] = sprite
+	u["gone"] = false  # true once it has faded out after dying
+	return u
+
+
+## Brings one enemy's nameplate up to date: HP (the bar slides down), next
+## move, block, target arrow and border, and the sword on the front enemy.
+## A dead enemy fades out; its place on the floor stays empty.
+func _update_unit(e: Enemy, u: Dictionary, targeted: bool, front: bool) -> void:
+	_set_bar(u["bar"], e.max_hp, e.hp)
+	u["numbers"].text = "%d/%d" % [e.hp, e.max_hp]
 	if not e.is_alive():
-		box.add_child(UI.label("DELETED", 20, UI.MUTED))
-		card.modulate = Color(1, 1, 1, 0.35)
-		return card
-
-	box.add_child(UI.bar(e.max_hp, e.hp, UI.INK))
-	var hp_line := "HP %d / %d" % [e.hp, e.max_hp]
+		if not u["gone"]:
+			u["gone"] = true
+			u["root"].mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var fade: Tween = u["root"].create_tween()
+			fade.tween_interval(0.4)  # let the "deleted" effect play first
+			fade.tween_property(u["root"], "modulate:a", 0.0, 0.4)
+		return
+	var text: String = "Next: " + e.intent_text()
 	if e.block > 0:
-		hp_line += "   Block %d" % e.block
-	box.add_child(UI.label(hp_line, 16))
+		text += "\nBlock %d" % e.block
+	u["intent"].text = text
+	u["box"].add_theme_stylebox_override("panel", plate_target if targeted else plate_normal)
+	u["marker"].modulate.a = 1.0 if targeted else 0.0  # hidden, but keeps its space
+	u["front_icon"].visible = front and not e.is_boss
 
-	var res_line := _resist_text(e)
-	if res_line != "":
-		box.add_child(UI.label(res_line, 14, UI.MUTED))
-	box.add_child(UI.label("Next: " + e.intent_text(), 17, UI.INK.lightened(0.25)))
-	if e.blurb != "":
-		box.add_child(UI.label(e.blurb, 13, UI.MUTED))
-	return card
+
+## Sets a bar's maximum and slides it to `value`, so HP visibly drains.
+func _set_bar(bar: ProgressBar, max_value: float, value: float) -> void:
+	bar.max_value = max_value
+	if not is_equal_approx(bar.value, value):
+		bar.create_tween().tween_property(bar, "value", value, 0.35).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 
 
 ## Turns an enemy's resistances into text, e.g. "Resists melee. Weak to ranged".
@@ -569,14 +781,13 @@ func _log(text: String) -> void:
 
 # ------------------------------------------------------------------ input
 
-## Clicking an enemy card makes it the target.
+## Clicking an enemy (its sprite or nameplate) makes it the target.
 func _on_card_input(event: InputEvent, index: int) -> void:
 	var mb := event as InputEventMouseButton
 	if mb and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 		if enemies[index].is_alive():
 			target = index
-			# Deferred so the card isn't rebuilt while it is handling its own click.
-			call_deferred("_refresh")
+			_refresh()
 
 
 ## The tab an action lives in, e.g. "strike" -> "attack".
@@ -654,39 +865,44 @@ func _on_action(id: String) -> void:
 		stats["spells_cast"] += 1
 		_explain_spell(id)
 
-	# Lock input while the animation plays. The enemy turn (or Hyperbole) unlocks
-	# it again. Buttons are disabled directly rather than via _refresh(), because
-	# _refresh() rebuilds the enemy cards and the animations need their positions.
-	# Back to the main menu, like Pokémon, ready for the next turn.
+	# Lock input while the animation plays (_refresh() greys the buttons out);
+	# the enemy turn (or Hyperbole) unlocks it again. Back to the main menu,
+	# like Pokémon, ready for the next turn.
 	busy = true
-	for b in buttons.values() + tabs.values():
-		b.disabled = true
 	_show_menu("")
-	_shake(portrait)
+	_refresh()
 
-	# Each branch plays its animation and deals damage when the effect lands.
-	# The enemy is picked at the start, so clicking another card mid-animation
-	# doesn't redirect a spell that is already flying.
+	# Each branch plays the librarian's animation and deals damage when the
+	# effect lands. The enemy is picked at the start, so clicking another enemy
+	# mid-animation doesn't redirect an attack that is already under way.
 	match id:
-		# Melee: always the front enemy. The quill-blade swings across its card.
+		# Melee: she walks up to the front enemy, swings the quill-blade (damage
+		# lands on the impact frame), then walks back to her spot.
 		"strike":
 			var e: Enemy = enemies[_front()]
 			var mult: float = _take_hyperbole()
-			var grip: Vector2 = _center_of(_card(e)) + Vector2(0, 40)
-			var blade := _sprite(QUILL_BLADE, grip)
-			blade.pivot_offset = Vector2(blade.size.x / 2.0, blade.size.y)  # swing around the grip
-			blade.position = grip - blade.pivot_offset
-			blade.rotation = -1.2
-			var swing := create_tween()
-			swing.tween_property(blade, "rotation", 1.2, 0.2).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-			await swing.finished
-			blade.queue_free()
+			var s := _lib_stand_in()
+			var home_x: float = s.position.x
+			# Stop left of the enemy, close enough that the blade's tip (column 60
+			# of her 64 px frame) reaches about 40 px into its sprite.
+			var body_left: float = _body(e).global_position.x - global_position.x
+			await _lib_walk(s, body_left - s.size.x * 0.73)
+			_lib_play("sword")
+			await _lib_impact("sword")
 			_hit(e, STRIKE_DMG + GameState.damage_bonus, "melee", mult, "Strike")
-		# Ranged: an ink arrow flies to whichever enemy is targeted.
+			await _lib_rest("sword")
+			await _lib_walk(s, home_x)
+			s.queue_free()
+			lib_sprite.visible = true
+			_lib_play("idle")
+		# Ranged: she draws her bow; the ink arrow leaves it on the release frame
+		# and flies to whichever enemy is targeted.
 		"shoot":
 			var e: Enemy = enemies[target]
-			var from := _center_of(portrait)
-			var to := _center_of(_card(e))
+			_lib_play("bow")
+			await _lib_impact("bow")
+			var from := _center_of(portrait) + LIB_HAND * STAGE_PX
+			var to := _center_of(_body(e))
 			var arrow := _sprite(INK_ARROW, from)
 			arrow.rotation = (to - from).angle()  # the art points right, so this aims it
 			await _move(arrow, to, 0.25)
@@ -697,6 +913,7 @@ func _on_action(id: String) -> void:
 			block += BOOKMARK_BLOCK
 			ink = mini(GameState.max_ink, ink + BOOKMARK_INK)
 			_log("You mark your place and brace. Block %d, +%d Ink." % [BOOKMARK_BLOCK, BOOKMARK_INK])
+			_lib_play("defend")
 			_flash(portrait, Color(2, 2, 2))  # white glow: bracing
 			await _burst(BOOKMARK_SHIELD, 4, _center_of(portrait), 0.5)
 		# Free action: doubles the next attack, costs a little HP.
@@ -704,6 +921,8 @@ func _on_action(id: String) -> void:
 			hyperbole = true
 			GameState.hp = maxi(1, GameState.hp - HYPERBOLE_HP_COST)
 			_log("You exaggerate wildly. Your next attack will be TWICE as strong. (-%d HP)" % HYPERBOLE_HP_COST)
+			_lib_play("cast")
+			await _lib_impact("cast")
 			_flash(portrait, Color(2.5, 2, 0.6))  # gold glow: powered up
 			await _burst(HYPERBOLE_BURST, 6, _center_of(portrait), 0.45)
 			busy = false
@@ -714,12 +933,14 @@ func _on_action(id: String) -> void:
 			var e: Enemy = enemies[target]
 			var mult: float = _take_hyperbole()
 			var dmg: int = ALLITERATION_DMG + int(GameState.damage_bonus * 0.5)
+			_lib_play("cast")
+			await _lib_impact("cast")
 			for _i in 3:
 				if not e.is_alive():
 					break
-				var glyph := _sprite(ALLITERATION_GLYPH, _center_of(portrait), 4)
+				var glyph := _sprite(ALLITERATION_GLYPH, _center_of(portrait) + LIB_HAND * STAGE_PX, 4)
 				_animate_frames(glyph, 4, 0.12, 2)
-				await _move(glyph, _center_of(_card(e)), 0.24)
+				await _move(glyph, _center_of(_body(e)), 0.24)
 				glyph.queue_free()
 				_hit(e, dmg, "literature", mult, "Alliteration")
 		# One ink wave sweeps back-to-front, then front-to-back: the same both ways,
@@ -732,11 +953,13 @@ func _on_action(id: String) -> void:
 				order.append(i)
 			for i in enemies.size():
 				order.append(i)
-			var wave := _sprite(PALINDROME_WAVE, _center_of(portrait))
+			_lib_play("cast")
+			await _lib_impact("cast")
+			var wave := _sprite(PALINDROME_WAVE, _center_of(portrait) + LIB_HAND * STAGE_PX)
 			for i in order:
 				if not enemies[i].is_alive():
 					continue
-				await _move(wave, _center_of(_card(enemies[i])), 0.18)
+				await _move(wave, _center_of(_body(enemies[i])), 0.18)
 				_hit(enemies[i], dmg, "literature", mult, "Palindrome")
 			wave.queue_free()
 		# Opens the typing challenge; the turn ends when it closes.
@@ -755,7 +978,7 @@ func _drink_potion() -> void:
 	var heal: int = mini(GameState.max_hp - GameState.hp, int(GameData.SHOP_ITEMS["potion"]["value"]))
 	GameState.hp += heal
 	_log("[color=#%s]You drink a health potion: +%d HP.[/color]" % [UI.GOOD.to_html(false), heal])
-	_shake(portrait)
+	_lib_play("drink")
 	_flash(portrait, Color(1, 2.5, 1))  # green glow: healed
 	_burst(HEAL_SPARKLE, 5, _center_of(portrait), 0.5)
 	_damage_popup("+%d" % heal, portrait, UI.GOOD)
@@ -807,17 +1030,19 @@ func _hit(e: Enemy, base: int, damage_type: String, mult: float, source: String)
 		note += " [color=#%s](%d blocked)[/color]" % [UI.MUTED.to_html(false), absorbed]
 	_log("%s hits %s for %d.%s" % [source, e.display_name, dmg, note])
 
-	# Every player hit: an ink splatter on the enemy's card and a floating number.
-	var card := _card(e)
-	_burst(INK_HIT, 5, _center_of(card), 0.3)
-	_damage_popup(str(dmg), card, UI.GOOD)
+	# Every player hit: an ink splatter on the enemy, a floating number, and its
+	# HP bar slides down (_refresh()), hit by hit for multi-hit spells.
+	var body := _body(e)
+	_burst(INK_HIT, 5, _center_of(body), 0.3)
+	_damage_popup(str(dmg), body, UI.GOOD)
 
 	if not e.is_alive():
 		if e.is_boss:
 			var data: Dictionary = GameData.boss_for_floor(GameState.floor_num)
 			_log("[color=#%s][b]%s[/b]: \"%s\"[/color]" % [e.color.to_html(false), e.display_name, data["defeat"]])
 		_log("[color=#%s]%s has been deleted.[/color]" % [UI.GOOD.to_html(false), e.display_name])
-		_burst(DELETED, 6, _center_of(card), 0.6)  # it breaks apart into pixels
+		_burst(DELETED, 6, _center_of(body), 0.6)  # it breaks apart into pixels, then fades
+	_refresh()
 	return dmg
 
 
@@ -847,9 +1072,12 @@ func _on_recite_done(accuracy: float, quote: Dictionary) -> void:
 	elif accuracy < 0.3:
 		_log("You stumble over the words.")
 	_log("[i]\"%s\"[/i]  %s. Accuracy %d%%." % [quote["line"], quote["source"], int(round(accuracy * 100.0))])
-	# The book bursts open over the target; damage lands as the pages fly out.
+	# She casts from the dictionary, then the book bursts open over the target;
+	# damage lands as the pages fly out.
 	var e: Enemy = enemies[target]
-	_burst(RECITE_BLAST, 6, _center_of(_card(e)), 0.5)
+	_lib_play("cast")
+	await _lib_impact("cast")
+	_burst(RECITE_BLAST, 6, _center_of(_body(e)), 0.5)
 	await get_tree().create_timer(0.2).timeout
 	_hit(e, int(round(dmg)), "literature", _take_hyperbole(), "Recite")
 	_after_player_action()
@@ -907,7 +1135,7 @@ func _enemy_act(e: Enemy) -> void:
 	var m: Dictionary = e.intent
 	var move_name: String = m.get("name", "???")
 	var value: int = int(m.get("value", 0))
-	var at: Vector2 = _center_of(_card(e))  # where this enemy's effects play
+	var at: Vector2 = _center_of(_body(e))  # where this enemy's effects play
 	match str(m.get("kind", "attack")):
 		"attack":
 			for _i in int(m.get("hits", 1)):
@@ -955,11 +1183,12 @@ func _hurt_player(amount: int, e: Enemy, move_name: String) -> void:
 		note = " (%d blocked)" % absorbed
 	_log("[color=#%s]%s's %s hits you for %d.%s[/color]" % [UI.INK.lightened(0.3).to_html(false), e.display_name, move_name, dmg, note])
 
-	# Enemy damage: portrait jabs back, number floats up in red.
-	_shake(portrait)
+	# Enemy damage: she flinches, a red number floats up, her HP bars slide down.
+	_lib_play("hurt")
 	_flash(portrait, Color(2.5, 1, 1))
 	_burst(GLITCH_HIT, 5, _center_of(portrait), 0.3)
 	_damage_popup(str(dmg), portrait, UI.INK.lightened(0.3))
+	_refresh()
 
 
 # ------------------------------------------------------------------ end of fight
