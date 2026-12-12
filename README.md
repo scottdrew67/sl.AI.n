@@ -44,10 +44,11 @@ Built with Godot 4.3 or later, using the Compatibility renderer.
 The UI is built in code, and every piece of it is pixel art from `assets/sprites/`, drawn at 2x with hard pixels:
 - **Look of every button, panel, tooltip, bar and text box:** `UI.make_theme()` in `ui.gd` builds it from the frames in `ui/`, and `main.gd` applies it to the whole game. Frames are 9-slice: the corners keep their shape and the middle stretches. Each `FRAME_` constant in `ui.gd` gives the image and its border width.
 - **Backgrounds:** `main.gd` picks one per screen. Combat uses the area's `"background"` in `GameData.BOSSES`.
-- **Enemies:** `enemies/<id>.png` (48x48, facing left). **Bosses:** `bosses/boss_<id>.png` (64x64), e.g. `bosses/boss_llama.png`. They are picked up automatically; a boss without a sprite shows as a box in its colour.
+- **Enemies:** `enemies/<id>.png` (48x48, facing left). **Bosses:** `bosses/boss_<id>.png` (true pixel art, at most 64x64), e.g. `bosses/boss_llama.png`. They are picked up automatically; a boss without a sprite shows as a box in its colour. The original downloaded pictures they were made from are kept in `bosses/source/` (Godot ignores that folder).
 - **Icons:** spells, shop items and treasures name theirs with an `"icon"` key in `game_data.gd`.
 - **Animated effects:** horizontal sprite sheets of equal-sized frames. The frame count is noted next to each one at the top of `combat_screen.gd`.
 - **The librarian:** `librarian/` holds her animations (idle, walk, sword, bow, cast, defend, hurt, drink): 64x64 frames, facing right, feet on the same spot in every frame. `LIB` at the top of `combat_screen.gd` lists each sheet's frame count and speed. Attacks land on frame 4 (`LIB_IMPACT_FRAME`). To strike, she walks to the front enemy and back.
+- **Intro cutscene:** `intro_screen.gd` shows the intro pages over animated scenes from `intro/`: 320x180 backgrounds drawn 4x, the floor on row 150, with her sheets (including the intro-only ones in `intro/`) placed on it. Esc skips it.
 
 ## Testing
 
@@ -64,7 +65,7 @@ Most changes only need `scripts/data/game_data.gd`:
 - **Balance:** enemy `hp`, move `value`, `resist` multipliers (0.5 = resists, 1.5 = weak).
 - **New enemy:** copy an entry in `MINIONS`.
 - **Boss order:** the order of `BOSSES` decides which boss guards floors 3, 6, 9, 12 and 15.
-- **Story:** `INTRO_PAGES`, `FLOOR_NOTES`, `ENDING_PAGES`.
+- **Story:** `INTRO_PAGES`, `FLOOR_NOTES`, `ENDING_PAGES`. Each intro page has its own animated scene in `scripts/ui/intro_screen.gd` → `_build_scene()`, so adding or removing an intro page also needs a scene added or removed there.
 - **Boss facts:** `BOSS_FACTS`. Keep them factual, say "alleged" for anything not decided in court, and list your sources.
 - **Starting spells:** `STARTING_SPELLS`.
 - **Shop:** prices and effects in `SHOP_ITEMS`. A new item also needs a branch in `shop_screen.gd` → `_buy()`.
@@ -90,5 +91,6 @@ List every downloaded asset here and in the GDD. The game uses Godot's default f
 |---|---|
 | `assets/sprites/*.png` (ink arrow, quill blade, bookmark shield, hyperbole burst, alliteration glyph, palindrome wave, recite blast, ink hit, glitch hit) | AI-generated pixel art, December 2026. Tool: TODO (name the tool used). The quill blade is no longer used in game (the sword is in her animations) but is kept as reference art for prompts. |
 | `assets/sprites/librarian/` (her animation sheets) | AI-generated pixel art, December 2026. Tool: TODO (name the tool used) |
+| `assets/sprites/intro/` (the intro cutscene's scenes and sprites) | AI-generated pixel art, December 2026. Tool: TODO (name the tool used) |
 | `assets/sprites/enemies/`, `backgrounds/`, `ui/`, `icons/`, `items/`, `fx/`, `title/` | AI-generated pixel art, December 2026. Tool: TODO (name the tool used) |
-| `assets/sprites/bosses/` (when added) | AI-generated pixel-art parodies of the AI companies' logos. The logos are trademarks of their owners and are used here for commentary in a non-commercial coursework project. |
+| `assets/sprites/bosses/` | Pixel-art versions of the AI companies' logos, converted for the game (shrunk to one pixel per bead; Grok recoloured; DeepSeek's background removed; the llama filled in) from the originals in `bosses/source/`: the ChatGPT logo from zonalogo.com, the others as bead patterns made with makebead.com. The logos are trademarks of their owners and are used here for commentary in a non-commercial coursework project. |

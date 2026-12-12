@@ -7,7 +7,7 @@ extends Control
 # moves to the next one when a screen says it's finished.
 #
 # The order of screens is:
-#   Title -> Intro story -> Combat -> Shop -> Combat -> ...
+#   Title -> Intro cutscene -> Combat -> Shop -> Combat -> ...
 #   After a boss floor: Combat -> Boss fact -> Treasure room -> Combat -> ...
 #   After the floor 15 boss: Boss fact -> Ending
 #   If the player dies in combat -> Game Over -> Title or a new run
@@ -25,6 +25,7 @@ extends Control
 # then create it with .new() in a function below.
 const TitleScreen := preload("res://scripts/ui/title_screen.gd")
 const StoryScreen := preload("res://scripts/ui/story_screen.gd")
+const IntroScreen := preload("res://scripts/ui/intro_screen.gd")
 const CombatScreen := preload("res://scripts/ui/combat_screen.gd")
 const ShopScreen := preload("res://scripts/ui/shop_screen.gd")
 const TreasureScreen := preload("res://scripts/ui/treasure_screen.gd")
@@ -79,7 +80,7 @@ func show_title() -> void:
 func _on_start() -> void:
 	GameState.new_run()
 	Analytics.log_event("run_start")
-	var s = StoryScreen.new()
+	var s = IntroScreen.new()  # the story pages with an animated scene behind each
 	s.setup("The Librarian", GameData.INTRO_PAGES, "Enter the Tower")
 	s.finished.connect(show_combat)
 	_swap(s, "title_tower")
