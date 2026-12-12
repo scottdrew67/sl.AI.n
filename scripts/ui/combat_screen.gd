@@ -59,10 +59,16 @@ const TARGET_MARKER := preload("res://assets/sprites/fx/target_marker.png")     
 # Sprites are drawn this many times their pixel size (48 px art -> 96 px on screen).
 const PX := 2.0
 
-# ---- The librarian's animations (assets/sprites/librarian/). Every frame is
-# 64x64 with her feet on the same spot, facing right.
-# name -> [sheet, frame count, frames per second]. idle and walk loop; the
-# others play once and go back to idle.
+# ---- Character animations (the librarian and the enemies; see _play()).
+# Frames are square (64x64 for her and the enemies) with the character's feet
+# on the same spot in every frame. idle and walk loop; the others play once,
+# then go back to idle.
+const LOOPING := ["idle", "walk"]
+# The frame (counting from 1) where every attack lands: her sword hits, her
+# arrow leaves the bow, her spell leaves the book, an enemy's blow connects.
+const IMPACT_FRAME := 4
+# The librarian (assets/sprites/librarian/), facing right.
+# name -> [sheet, frame count, frames per second].
 const LIB := {
 	"idle": [preload("res://assets/sprites/librarian/librarian_idle.png"), 4, 4.0],
 	"walk": [preload("res://assets/sprites/librarian/librarian_walk.png"), 6, 10.0],
@@ -73,11 +79,18 @@ const LIB := {
 	"hurt": [preload("res://assets/sprites/librarian/librarian_hurt.png"), 3, 10.0],
 	"drink": [preload("res://assets/sprites/librarian/librarian_drink.png"), 4, 8.0],
 }
-const LIB_LOOPING := ["idle", "walk"]
 const LIB_FRAME := 64
-# The frame (counting from 1) where each action lands: the sword hits, the
-# arrow leaves the bow, the spell leaves the book.
-const LIB_IMPACT_FRAME := 4
+# Enemy animations: assets/sprites/enemy_anims/<id>_<name>.png, facing left.
+# name -> [frame count, frames per second]. An enemy uses whichever of these
+# sheets exist; one with no idle sheet (the bosses, for now) keeps its still
+# sprite. Melee attacks walk over to the librarian if there's a walk sheet.
+const ENEMY_ANIMS := {
+	"idle": [4, 4.0], "walk": [6, 10.0], "attack": [6, 12.0],
+	"hurt": [3, 10.0], "steal": [5, 10.0], "block": [4, 8.0],
+}
+# Like LIB_HEAD: enemy frames are empty above this row (out of 64) except when
+# an attack swings up, so their slot on the stage starts there.
+const ENEMY_HEAD := 14
 # Characters on the stage (the librarian, enemies, bosses) are drawn this many
 # times their pixel size: bigger than the effects (PX), Pokémon style.
 const STAGE_PX := 3.0
@@ -92,10 +105,19 @@ const LIB_HAND := Vector2(18, -3)
 const FLOOR_H := 28
 # How fast she walks to the front enemy and back (pixels per second).
 const WALK_SPEED := 700.0
+# A hit this big (or a killing blow, or a critical hit) gets a hit-stop and a screen shake.
+const BIG_HIT := 15
+# Critical hits: any hit, the player's or an enemy's, can deal x CRIT_MULT.
+# The player's chance is GameState.crit_chance (Reading Spectacles raise it);
+# enemies use enemy_crit_chance (a var, so the tests can turn crits off).
+const CRIT_MULT := 1.5
+const ENEMY_CRIT := 0.08
+# Each damage type's icon, used on the nameplates' weakness/resistance chips.
+const DTYPE_ICONS := {"melee": "icons/sword.png", "ranged": "icons/bow.png", "literature": "icons/dictionary.png"}
 # Icons (assets/sprites/) on the menu tabs and the non-spell action buttons.
 # Spell icons come from GameData.SPELLS -> "icon".
 const TAB_ICONS := {"attack": "icons/sword.png", "dictionary": "icons/dictionary.png", "bag": "icons/bag.png"}
-const ACTION_ICONS := {"strike": "icons/sword.png", "shoot": "icons/bow.png", "bookmark": "icons/bookmark.png", "potion": "icons/potion.png"}
+const ACTION_ICONS := {"strike": "icons/sword.png", "shoot": "icons/bow.png", "bookmark": "icons/bookmark.png"}
 
 # ---- Player balance numbers: change these to make the player stronger/weaker.
 # (Spell Ink costs are in game_data.gd -> SPELLS.)
@@ -103,10 +125,25 @@ const STRIKE_DMG := 10
 const SHOOT_DMG := 7
 const BOOKMARK_BLOCK := 8
 const BOOKMARK_INK := 2
-const PALINDROME_DMG := 4
 const ALLITERATION_DMG := 4
-const RECITE_DMG := 30
-const HYPERBOLE_HP_COST := 4
+# Spell numbers as [normal, upgraded] (spells are upgraded at rest sites; see _v()).
+const PALINDROME_DMG := [4, 6]
+const ALLITERATION_HITS := [3, 4]
+const RECITE_DMG := [30, 40]
+const HYPERBOLE_HP_COST := [4, 0]
+const ONOMATOPOEIA_DMG := [12, 18]
+const METAPHOR_BLOCK := [12, 18]
+const IRONY_MULT := [1.0, 1.5]   # times the attack the target was about to make
+const IRONY_MIN := [4, 6]
+const FORESHADOW_DMG := [16, 24]
+const PERSONIFICATION_HEAL := [10, 16]
+# Relic numbers (what each relic does is in GameData.RELICS).
+const PAPERWEIGHT_DMG := 4
+const FOUNTAIN_PEN_INK := 3
+const DUST_JACKET_BLOCK := 10
+const RED_PEN_INK := 2
+const TEA_FLASK_HEAL := 6
+const PRESSED_FLOWERS_HEAL := 10
 
 # The action menu, Pokémon style: the main menu shows these tabs in this
 # order, and each tab opens a row of its actions plus Back. The Dictionary
@@ -115,7 +152,8 @@ const HYPERBOLE_HP_COST := 4
 const MENU_ORDER := ["attack", "dictionary", "bag"]
 const MENU_NAMES := {"attack": "Attack", "dictionary": "Dictionary", "bag": "Bag"}
 const ATTACK_ACTIONS := ["strike", "shoot", "bookmark"]
-const BAG_ACTIONS := ["potion"]
+# A tab with more actions than this gets smaller buttons (see _build_ui()).
+const COMPACT_AFTER := 5
 
 # ---- Fight state: reset for every new floor ----
 # The enemies in this fight (Enemy objects). Index 0 is the FRONT (leftmost).
@@ -134,12 +172,12 @@ var finished_fight: bool = false
 # The librarian's spot on the stage: a fixed slot holding her sprite. Effects
 # aim at it (arrows leave from it, enemy hits land on it).
 var portrait: Control
-# The librarian's animated sprite inside the slot. lib_atlas picks the frame;
-# lib_tween steps through the frames (see _lib_play()).
+# The librarian's animated sprite inside the slot; lib_atlas picks the frame.
 var lib_sprite: TextureRect
 var lib_atlas: AtlasTexture
-var lib_tween: Tween
-# Ink is the mana for spells. It resets to START_INK each fight.
+# The librarian as an animated character for _play() (see _actor()).
+var lib: Dictionary = {}
+# Ink is the mana for spells. It resets to GameState.start_ink each fight.
 var ink: int = 0
 var block: int = 0
 # "Smog" damage over time from Grok's Turbine Smog move.
@@ -147,6 +185,13 @@ var burn_turns: int = 0
 var burn_damage: int = 0
 # True after casting Hyperbole: the next attack does double damage.
 var hyperbole: bool = false
+# True once a spell has been cast this fight (the Marginalia relic makes the first free).
+var free_spell_used: bool = false
+# Foreshadowing hits waiting for the start of the next turn: [enemy, damage, multiplier].
+var foreshadow: Array = []
+# Extra damage for the rest of this fight (Strong Coffee).
+var fight_bonus: int = 0
+var enemy_crit_chance: float = ENEMY_CRIT
 var start_msec: int = 0
 # Numbers collected during the fight for the playtest spreadsheet (see _record()).
 var stats: Dictionary = {
@@ -170,6 +215,7 @@ var hp_bar: ProgressBar
 var hp_text: Label
 var ink_bar: ProgressBar
 var ink_text: Label
+var coin_text: Label
 var status_box: GridContainer  # icon + text per status, two columns, rebuilt by _refresh()
 var smog_fx: TextureRect       # looping smog over the portrait while Smog burns
 var turn_label: Label
@@ -185,22 +231,30 @@ var menu_rows: Dictionary = {}  # "" (main menu) or tab name -> its row of butto
 func _ready() -> void:
 	start_msec = Time.get_ticks_msec()
 	enemies = GameState.build_enemies(GameState.floor_num)
-	menus = {"attack": ATTACK_ACTIONS, "dictionary": GameState.spells, "bag": BAG_ACTIONS}
-	ink = GameState.START_INK
+	menus = {"attack": ATTACK_ACTIONS, "dictionary": GameState.spells, "bag": GameData.POTIONS.keys()}
+	ink = GameState.start_ink
 	block = GameState.armour
+	if GameState.has_relic("fountain_pen"):
+		ink += FOUNTAIN_PEN_INK
+	if GameState.has_relic("dust_jacket"):
+		block += DUST_JACKET_BLOCK
+	ink = mini(ink, GameState.max_ink)
 	_build_ui()
 	for e in enemies:
 		e.choose_intent()
 
 	var n: int = GameState.floor_num
 	_log("[color=#%s]Floor %d: %s[/color]" % [UI.GOLD.to_html(false), n, GameData.area_for_floor(n)])
+	if enemies[0].is_elite:
+		_log("[color=#%s]An elite agent blocks the way. Beat it for extra coins and a relic.[/color]" % enemies[0].color.lightened(0.3).to_html(false))
 	if GameData.is_boss_floor(n):
 		var boss: Enemy = enemies[0]
 		var data: Dictionary = GameData.boss_for_floor(n)
 		_log("[color=#%s][b]%s[/b]: \"%s\"[/color]" % [boss.color.to_html(false), boss.display_name, data["intro"]])
 	if n == 1:
 		_log("Click an enemy to target it. Pick Attack, Dictionary or Bag, then an action (Esc goes back). Hover over an action to see what it does.")
-		_log("Strike only reaches the enemy at the front. Spells cost Ink, and you get %d Ink back each turn." % GameState.INK_PER_TURN)
+		_log("Strike only reaches the enemy at the front. Spells cost Ink, and you get %d Ink back each turn." % GameState.ink_per_turn)
+		_log("Any hit, yours or theirs, can be a critical hit for x%s damage." % CRIT_MULT)
 	_refresh()
 
 
@@ -216,14 +270,19 @@ func _build_ui() -> void:
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 16)
+	# Tighter when the dictionary needs two lines (see COMPACT_AFTER), so a boss fight still fits 720 px.
+	root.add_theme_constant_override("separation", 10 if GameState.spells.size() > COMPACT_AFTER else 16)
 	margin.add_child(root)
 
 	# Top bar
 	var top := HBoxContainer.new()
-	var floor_label := UI.label("Floor %d / %d   %s" % [GameState.floor_num, GameData.MAX_FLOOR, GameData.area_for_floor(GameState.floor_num)], 22, UI.GOLD)
+	var title := "Floor %d / %d   %s" % [GameState.floor_num, GameData.MAX_FLOOR, GameData.area_for_floor(GameState.floor_num)]
+	if enemies[0].is_elite:
+		title += "   (Elite)"
+	var floor_label := UI.label(title, 22, UI.GOLD)
 	floor_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(floor_label)
+	top.add_child(UI.relic_row())  # hover over a relic to see what it does
 	turn_label = UI.nowrap(UI.label("", 22, UI.MUTED))
 	top.add_child(turn_label)
 	root.add_child(top)
@@ -281,7 +340,8 @@ func _build_ui() -> void:
 	portrait.add_child(lib_sprite)
 	mc.add_child(portrait)
 	stage_row.add_child(mc)
-	_lib_play("idle")
+	lib = _actor(LIB, lib_sprite, lib_atlas, false)
+	_play(lib, "idle")
 	# Smog hangs around her feet while Grok's Turbine Smog burns (_refresh() shows it).
 	smog_fx = _sheet_rect(SMOG_CLOUD, 4)
 	smog_fx.position = Vector2((portrait.custom_minimum_size.x - smog_fx.size.x) / 2.0, portrait.custom_minimum_size.y - smog_fx.size.y)
@@ -322,17 +382,25 @@ func _build_ui() -> void:
 	for m in MENU_ORDER:
 		var row := _menu_row(root)
 		row.add_child(UI.nowrap(UI.label(MENU_NAMES[m], 18, UI.GOLD)))
+		# A big dictionary gets small buttons, so it fits on two lines.
+		var compact: bool = menus[m].size() > COMPACT_AFTER
 		for id in menus[m]:
-			var b := UI.button("", 18, 170)
-			b.icon = UI.tex(GameData.SPELLS[id]["icon"] if GameData.SPELLS.has(id) else ACTION_ICONS[id])
-			b.tooltip_text = _action_tooltip(id)
+			var b := UI.button("", 16 if compact else 18, 0 if compact else 170)
+			if GameData.POTIONS.has(id):
+				b.icon = UI.tex(GameData.POTIONS[id]["icon"], 1)  # 32 px item art
+			else:
+				b.icon = UI.tex(GameData.SPELLS[id]["icon"] if GameData.SPELLS.has(id) else ACTION_ICONS[id], 1 if compact else UI.SCALE)
 			b.pressed.connect(_on_action.bind(id))
 			row.add_child(b)
 			buttons[id] = b
-		var back := UI.button("Back (Esc)", 18, 130)
-		back.icon = UI.tex("icons/back_arrow.png")
+		var back := UI.button("Back (Esc)", 16 if compact else 18, 130)
+		back.icon = UI.tex("icons/back_arrow.png", 1 if compact else UI.SCALE)
 		back.pressed.connect(_show_menu.bind(""))
 		row.add_child(back)
+		if compact:
+			for b in row.get_children():
+				if b is Button:
+					UI.tighten(b, 7)
 		menu_rows[m] = row
 	_show_menu("")
 
@@ -363,7 +431,13 @@ func _build_ui() -> void:
 	sbox.add_child(_bar_row("icons/heart.png", hp_bar, hp_text))
 	ink_text = UI.label("", 16)
 	ink_bar = UI.bar(GameState.max_ink, ink, UI.AI)
-	sbox.add_child(_bar_row("icons/ink_drop.png", ink_bar, ink_text))
+	var ink_row := _bar_row("icons/ink_drop.png", ink_bar, ink_text)
+	# Coins, beside the Ink numbers.
+	ink_row.add_child(UI.icon("icons/coin.png"))
+	coin_text = UI.nowrap(UI.label("", 16, UI.GOLD))
+	coin_text.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	ink_row.add_child(coin_text)
+	sbox.add_child(ink_row)
 	status_box = GridContainer.new()
 	status_box.columns = 2
 	status_box.add_theme_constant_override("h_separation", 14)
@@ -381,11 +455,13 @@ func _bar_row(icon_path: String, bar: ProgressBar, numbers: Label) -> HBoxContai
 	return row
 
 
-## One centred row of menu buttons, added to the screen.
-func _menu_row(parent: Control) -> HBoxContainer:
-	var row := HBoxContainer.new()
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 10)
+## One centred row of menu buttons, added to the screen. It wraps onto a
+## second line when a full dictionary doesn't fit.
+func _menu_row(parent: Control) -> HFlowContainer:
+	var row := HFlowContainer.new()
+	row.alignment = FlowContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("h_separation", 10)
+	row.add_theme_constant_override("v_separation", 6)
 	parent.add_child(row)
 	return row
 
@@ -400,7 +476,7 @@ func _show_menu(m: String) -> void:
 ## The text on each tab, e.g. "Bag (3)".
 func _tab_label(m: String) -> String:
 	if m == "bag":
-		return "Bag (%d)" % GameState.potions
+		return "Bag (%d)" % GameState.potion_total()
 	return MENU_NAMES[m]
 
 
@@ -410,28 +486,155 @@ func _action_label(id: String) -> String:
 		"strike": return "Strike"
 		"shoot": return "Shoot"
 		"bookmark": return "Bookmark"
-		"potion": return "Potion (%d)" % GameState.potions
-	var spell: Dictionary = GameData.SPELLS[id]
-	return "%s (%d Ink)" % [spell["name"], int(spell["cost"])]
+	if GameData.POTIONS.has(id):
+		return "%s (%d)" % [GameData.POTIONS[id]["short"], int(GameState.potions.get(id, 0))]
+	return "%s (%d Ink)" % [GameState.spell_name(id), _cost(id)]
 
 
-## The text shown when hovering over a button. For spells this includes the
-## literary device explanation (serious game element).
+## The text shown when hovering over a button: what it does, a preview of the
+## damage it would deal right now (see _preview()), and for spells the
+## literary device explanation (serious game element). _refresh() keeps it
+## up to date as targets, block and Hyperbole change.
 func _action_tooltip(id: String) -> String:
+	var text: String
 	match id:
-		"strike": return "Sword (melee): %d damage to the enemy at the front." % STRIKE_DMG
-		"shoot": return "Bow (ranged): %d damage to your target." % SHOOT_DMG
-		"bookmark": return "Defend: block %d damage this turn and regain %d Ink." % [BOOKMARK_BLOCK, BOOKMARK_INK]
-		"potion": return "Drink a health potion: heal %d HP. Doesn't end your turn. Buy them in the shop." % int(GameData.SHOP_ITEMS["potion"]["value"])
-	var spell: Dictionary = GameData.SPELLS[id]
-	return "%s\n\n%s" % [spell["effect"], spell["device"]]
-
-
-## How much Ink an action costs (0 for Strike, Shoot and Bookmark).
-func _cost(id: String) -> int:
+		"strike": text = "Sword (melee): %d damage to the enemy at the front." % _strike_dmg()
+		"shoot": text = "Bow (ranged): %d damage to your target." % (SHOOT_DMG + _dmg_bonus())
+		"bookmark": text = "Defend: block %d damage this turn and regain %d Ink." % [BOOKMARK_BLOCK, BOOKMARK_INK]
+		_:
+			if GameData.POTIONS.has(id):
+				var p: Dictionary = GameData.POTIONS[id]
+				var value: int = _potion_heal() if id == "potion" else int(p["value"])
+				text = "%s: %s Doesn't end your turn. Buy more in the shop." % [p["name"], str(p["desc"]) % value]
+			else:
+				text = GameData.SPELLS[id]["upgrade" if GameState.upgraded.has(id) else "effect"]
+	var preview := _preview(id)
+	if preview != "":
+		text += "\n\n" + preview
 	if GameData.SPELLS.has(id):
-		return int(GameData.SPELLS[id]["cost"])
-	return 0
+		text += "\n\n" + GameData.SPELLS[id]["device"]
+	return text
+
+
+## A damage preview for an action: what it would do to the enemies right now,
+## after their weaknesses, resistances and block, and Hyperbole. Uses the same
+## sums as _hit(), so it matches what really happens.
+func _preview(id: String) -> String:
+	if _all_dead():
+		return ""
+	var mult: float = 2.0 if hyperbole else 1.0
+	var spell_dmg: int = _spell_bonus()
+	var lines: Array = []
+	match id:
+		"strike":
+			lines.append(_preview_line(enemies[_front()], [_strike_dmg()], "melee", mult))
+		"shoot":
+			lines.append(_preview_line(enemies[target], [SHOOT_DMG + _dmg_bonus()], "ranged", mult))
+		"alliteration":
+			var hits: Array = []
+			hits.resize(_v(ALLITERATION_HITS, id))
+			hits.fill(ALLITERATION_DMG + spell_dmg)
+			lines.append(_preview_line(enemies[target], hits, "literature", mult))
+		"palindrome":
+			var d: int = _v(PALINDROME_DMG, id) + spell_dmg
+			for e in enemies:
+				if e.is_alive():
+					lines.append(_preview_line(e, [d, d], "literature", mult))
+		"recite":
+			var best: int = int(round((_v(RECITE_DMG, id) + _dmg_bonus()) * 1.25))
+			lines.append("With a perfect recital (less if you make mistakes):")
+			lines.append(_preview_line(enemies[target], [best], "literature", mult))
+		"onomatopoeia":
+			lines.append(_preview_line(enemies[target], [_v(ONOMATOPOEIA_DMG, id) + spell_dmg], "literature", mult))
+		"irony":
+			lines.append(_preview_line(enemies[target], [_irony_dmg(enemies[target])], "literature", mult))
+		"foreshadowing":
+			lines.append("At the start of your next turn (if its block is the same then):")
+			lines.append(_preview_line(enemies[target], [_v(FORESHADOW_DMG, id) + spell_dmg], "literature", mult))
+		"metaphor":
+			return "You gain %d block." % _v(METAPHOR_BLOCK, id)
+		"personification":
+			return "You heal %d HP." % _v(PERSONIFICATION_HEAL, id)
+		"hyperbole":
+			return "Your next attack deals double damage."
+	if hyperbole and not lines.is_empty():
+		lines.append("Includes Hyperbole: x2.")
+	if not lines.is_empty():
+		lines.append("%d%% chance of a critical hit for x%s." % [roundi(GameState.crit_chance * 100), CRIT_MULT])
+	return "\n".join(PackedStringArray(lines))
+
+
+## One line of a damage preview: the total damage `hits` would deal to e.
+func _preview_line(e: Enemy, hits: Array, dtype: String, mult: float) -> String:
+	var type_mult: float = _type_mult(e, dtype)
+	var left_block: int = e.block
+	var total := 0
+	for base in hits:
+		var dmg: int = int(round(float(base) * mult * type_mult))
+		var absorbed: int = mini(left_block, dmg)
+		left_block -= absorbed
+		total += dmg - absorbed
+	var note := ""
+	if type_mult > 1.0:
+		note = " (weak spot, x%s)" % type_mult
+	elif type_mult < 1.0:
+		note = " (resists, x%s)" % type_mult
+	if e.block > 0:
+		note += " (after its %d block)" % e.block
+	return "%s takes %d damage%s." % [e.display_name, total, note]
+
+
+## How much Ink an action costs (0 for Strike, Shoot and Bookmark, and for the
+## first spell of a fight with the Marginalia relic).
+func _cost(id: String) -> int:
+	if not GameData.SPELLS.has(id):
+		return 0
+	if GameState.has_relic("marginalia") and not free_spell_used:
+		return 0
+	return int(GameData.SPELLS[id]["cost"])
+
+
+## A spell number for its current level: pair is [normal, upgraded], e.g.
+## _v(PALINDROME_DMG, "palindrome") -> 6 once Palindrome is upgraded.
+func _v(pair: Array, spell_id: String) -> Variant:
+	return pair[1 if GameState.upgraded.has(spell_id) else 0]
+
+
+## The player's damage bonus: whetstones and treasure, plus Strong Coffee this fight.
+func _dmg_bonus() -> int:
+	return GameState.damage_bonus + fight_bonus
+
+
+## Extra damage on spells: half the player's damage bonus.
+func _spell_bonus() -> int:
+	return int(_dmg_bonus() * 0.5)
+
+
+func _strike_dmg() -> int:
+	return STRIKE_DMG + _dmg_bonus() + (PAPERWEIGHT_DMG if GameState.has_relic("paperweight") else 0)
+
+
+func _potion_heal() -> int:
+	return int(GameData.POTIONS["potion"]["value"]) + (PRESSED_FLOWERS_HEAL if GameState.has_relic("pressed_flowers") else 0)
+
+
+## How much a damage type is multiplied against e: its weakness or resistance,
+## plus 0.5 on a weak spot with the Annotated Copy relic.
+func _type_mult(e: Enemy, dtype: String) -> float:
+	var m: float = e.damage_multiplier(dtype)
+	if m > 1.0 and GameState.has_relic("annotated_copy"):
+		m += 0.5
+	return m
+
+
+## Irony's damage: the attack e was about to make (all its hits), never less
+## than IRONY_MIN. Moves that aren't attacks count as 0.
+func _irony_dmg(e: Enemy) -> int:
+	var m: Dictionary = e.intent
+	var dmg := 0
+	if str(m.get("kind", "")) in ["attack", "steal_ink"]:
+		dmg = (int(m.get("value", 0)) + e.attack_bonus) * int(m.get("hits", 1))
+	return maxi(_v(IRONY_MIN, "irony"), int(round(dmg * float(_v(IRONY_MULT, "irony")))))
 
 
 # ------------------------------------------------------------------ drawing
@@ -447,18 +650,29 @@ func _refresh() -> void:
 	mc_plate["numbers"].text = hp_text.text
 	_set_bar(ink_bar, GameState.max_ink, ink)
 	ink_text.text = "%d/%d" % [ink, GameState.max_ink]  # the ink-drop icon says it's Ink
-	var statuses: Array = []  # [icon, text] pairs
+	coin_text.text = str(GameState.coins)
+	var statuses: Array = []  # [icon, text, tooltip]
 	if block > 0:
-		statuses.append(["icons/shield.png", "Block %d" % block])
+		statuses.append(["icons/shield.png", "Block %d" % block,
+			"Block soaks up damage before your HP. It resets to your armour (%d) at the start of each turn." % GameState.armour])
 	if burn_turns > 0:
-		statuses.append(["icons/smog.png", "Smog %d dmg, %d turns" % [burn_damage, burn_turns]])
+		statuses.append(["icons/smog.png", "Smog %d dmg, %d turns" % [burn_damage, burn_turns],
+			"Turbine smog: you lose %d HP at the start of each of your next %d turns." % [burn_damage, burn_turns]])
 	if hyperbole:
-		statuses.append(["icons/hyperbole.png", "Next attack x2"])
-	if GameState.damage_bonus > 0:
-		statuses.append(["icons/sword.png", "Damage +%d" % GameState.damage_bonus])
+		statuses.append(["icons/hyperbole.png", "Next attack x2",
+			"Hyperbole: your next attack deals double damage."])
+	if not foreshadow.is_empty():
+		statuses.append([GameData.SPELLS["foreshadowing"]["icon"], "Foreshadowed",
+			"Foreshadowing: your marked enemy takes its hit at the start of your next turn."])
+	if _dmg_bonus() > 0:
+		statuses.append(["icons/sword.png", "Damage +%d" % _dmg_bonus(),
+			"+%d damage on every attack (half that on spells), from whetstones, treasure and coffee." % _dmg_bonus()])
 	UI.clear(status_box)
 	for s in statuses:
-		status_box.add_child(UI.with_icon(s[0], UI.label(s[1], 15, UI.MUTED)))
+		var row := UI.with_icon(s[0], UI.label(s[1], 15, UI.MUTED))
+		row.mouse_filter = Control.MOUSE_FILTER_STOP  # so it can show its tooltip
+		row.tooltip_text = s[2]
+		status_box.add_child(row)
 	smog_fx.visible = burn_turns > 0
 
 	_fix_target()
@@ -473,12 +687,19 @@ func _refresh() -> void:
 		var b: Button = buttons[id]
 		var menu: Array = menus[_menu_of(id)]
 		b.text = "%d  %s" % [menu.find(id) + 1, _action_label(id)]
+		b.tooltip_text = _action_tooltip(id)  # its damage preview depends on the target
 		var can_afford: bool = ink >= _cost(id)
 		var usable: bool = true
 		if id == "hyperbole":
 			usable = not hyperbole
-		elif id == "potion":
-			usable = GameState.potions > 0 and GameState.hp < GameState.max_hp
+		elif GameData.POTIONS.has(id):
+			usable = int(GameState.potions.get(id, 0)) > 0
+			if id == "potion":
+				usable = usable and GameState.hp < GameState.max_hp
+			elif id == "ink_tonic":
+				usable = usable and ink < GameState.max_ink
+		elif id == "personification":
+			usable = GameState.hp < GameState.max_hp
 		b.disabled = busy or finished_fight or not can_afford or not usable
 
 
@@ -488,17 +709,31 @@ func _flash(node: Control, color: Color) -> void:
 	node.modulate = color
 	create_tween().tween_property(node, "modulate", Color.WHITE, 0.3)
 
-## A number that floats up over a Control and fades out. It is parented to the
-## screen itself, so it's drawn on top of everything.
-func _damage_popup(text: String, over: Control, color: Color) -> void:
-	var popup := UI.nowrap(UI.label(text, 26, color))
+## Text that floats up over a Control and fades out: damage numbers, "WEAK!",
+## "BLOCKED". `lift` starts it higher, so several pop-ups don't overlap.
+## It is parented to the screen itself, so it's drawn on top of everything.
+func _damage_popup(text: String, over: Control, color: Color, font_size: int = 26, lift: float = 0.0) -> void:
+	var popup := UI.nowrap(UI.label(text, font_size, color))
 	add_child(popup)
 	# Small random x offset so multi-hit spells don't stack numbers on one spot.
-	popup.position = over.global_position - global_position + Vector2(over.size.x / 2.0 - 10 + randf_range(-24, 24), -10)
+	popup.position = over.global_position - global_position + Vector2(over.size.x / 2.0 - 10 + randf_range(-24, 24), -10 - lift)
 	var t := create_tween().set_parallel()
 	t.tween_property(popup, "position:y", popup.position.y - 50, 0.7)
 	t.tween_property(popup, "modulate:a", 0.0, 0.7)
 	t.chain().tween_callback(popup.queue_free)
+
+## Shakes the whole combat screen for a moment (big hits, killing blows).
+func _shake_screen(strength: float) -> void:
+	var t := create_tween()
+	for _i in 4:
+		t.tween_property(self, "position", Vector2(randf_range(-strength, strength), randf_range(-strength, strength)), 0.03)
+	t.tween_property(self, "position", Vector2.ZERO, 0.03)
+
+## Hit-stop: the game almost freezes for a split second, so a big hit lands
+## with weight. The timer ignores the slow-down, so it always ends on time.
+func _hit_stop(seconds: float) -> void:
+	Engine.time_scale = 0.05
+	get_tree().create_timer(seconds, true, false, true).timeout.connect(func() -> void: Engine.time_scale = 1.0)
 
 ## The centre of a Control in this screen's coordinates (where sprites are placed).
 func _center_of(c: Control) -> Vector2:
@@ -559,63 +794,87 @@ func _move(s: TextureRect, to: Vector2, duration: float) -> void:
 	await t.finished
 
 
-## Plays one of the librarian's animations (a name in LIB). idle and walk loop;
-## the others play once, then she goes back to idle. Starting a new one stops
-## the old one. To wait for the moment an action lands: await _lib_impact(name).
-func _lib_play(anim: String) -> void:
-	var sheet: Texture2D = LIB[anim][0]
-	var frames: int = LIB[anim][1]
-	var fps: float = LIB[anim][2]
-	var looping: bool = anim in LIB_LOOPING
-	lib_atlas.atlas = sheet
-	lib_atlas.region = Rect2(0, 0, LIB_FRAME, LIB_FRAME)
-	if lib_tween:
-		lib_tween.kill()
-	# Bound to the sprite, so it stops when the combat screen closes.
-	lib_tween = lib_sprite.create_tween().set_loops(0 if looping else 1)
-	lib_tween.tween_method(
-		func(f: float) -> void: lib_atlas.region = Rect2(mini(int(f), frames - 1) * LIB_FRAME, 0, LIB_FRAME, LIB_FRAME),
+## An animated character for _play() and friends: its sheets (name ->
+## [sheet, frame count, fps]), the sprite on the stage, the AtlasTexture that
+## picks the sprite's frame, and which way its art faces.
+func _actor(sheets: Dictionary, sprite: TextureRect, atlas: AtlasTexture, faces_left: bool) -> Dictionary:
+	return {"sheets": sheets, "sprite": sprite, "atlas": atlas, "faces_left": faces_left, "tween": null}
+
+
+## True if a character has this animation (an enemy without sheets has none).
+func _has_anim(actor: Dictionary, anim: String) -> bool:
+	return actor.has("sheets") and actor["sheets"].has(anim)
+
+
+## Plays one of a character's animations. idle and walk loop; the others play
+## once, then it goes back to idle. Starting a new one stops the old one.
+## To wait for the moment an attack lands: await _impact(actor, anim).
+func _play(actor: Dictionary, anim: String) -> void:
+	var sheet: Texture2D = actor["sheets"][anim][0]
+	var frames: int = actor["sheets"][anim][1]
+	var fps: float = actor["sheets"][anim][2]
+	var size: float = sheet.get_height()  # frames are square
+	var looping: bool = anim in LOOPING
+	var atlas: AtlasTexture = actor["atlas"]
+	atlas.atlas = sheet
+	atlas.region = Rect2(0, 0, size, size)
+	if actor["tween"]:
+		actor["tween"].kill()
+	# Bound to the sprite, so it stops when the sprite (or the screen) is gone.
+	var t: Tween = actor["sprite"].create_tween().set_loops(0 if looping else 1)
+	t.tween_method(func(f: float) -> void: atlas.region = Rect2(mini(int(f), frames - 1) * size, 0, size, size),
 		0.0, float(frames), frames / fps)
 	if not looping:
-		lib_tween.finished.connect(_lib_play.bind("idle"))
+		t.finished.connect(_play.bind(actor, "idle"))
+	actor["tween"] = t
 
 
-## Waits from the start of an animation until its impact frame (LIB_IMPACT_FRAME).
-func _lib_impact(anim: String) -> void:
-	await get_tree().create_timer((LIB_IMPACT_FRAME - 1) / float(LIB[anim][2])).timeout
+## Waits from the start of an animation until its impact frame (IMPACT_FRAME).
+func _impact(actor: Dictionary, anim: String) -> void:
+	await get_tree().create_timer((IMPACT_FRAME - 1) / float(actor["sheets"][anim][2])).timeout
 
 
 ## Waits for an animation's frames after the impact frame to finish.
-func _lib_rest(anim: String) -> void:
-	var after: int = int(LIB[anim][1]) - (LIB_IMPACT_FRAME - 1)
-	await get_tree().create_timer(after / float(LIB[anim][2])).timeout
+func _rest(actor: Dictionary, anim: String) -> void:
+	var after: int = int(actor["sheets"][anim][1]) - (IMPACT_FRAME - 1)
+	await get_tree().create_timer(after / float(actor["sheets"][anim][2])).timeout
 
 
-## A stand-in for the librarian on top of the whole screen, exactly over her
-## spot on the stage, showing the same frames (it shares lib_atlas). Used to
-## walk her across the screen: the real sprite is hidden meanwhile, because the
-## stage's layout would pin it in place and the enemies would be drawn over it.
-func _lib_stand_in() -> TextureRect:
+## A stand-in for a character on top of the whole screen, exactly over its spot
+## on the stage, showing the same frames (it shares the atlas). Used to walk it
+## across the screen: the real sprite is hidden meanwhile, because the stage's
+## layout would pin it in place and other characters would be drawn over it.
+## End the walk with _end_stand_in().
+func _stand_in(actor: Dictionary) -> TextureRect:
+	var real: TextureRect = actor["sprite"]
 	var s := TextureRect.new()
-	s.texture = lib_atlas
+	s.texture = actor["atlas"]
 	s.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	s.stretch_mode = TextureRect.STRETCH_SCALE
 	s.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	s.size = lib_sprite.size
-	s.position = lib_sprite.global_position - global_position
+	s.size = real.size
+	s.position = real.global_position - global_position
+	s.self_modulate = real.self_modulate  # keeps a tinted enemy's colour
 	add_child(s)
-	lib_sprite.visible = false
+	real.visible = false
 	return s
 
 
-## Walks the stand-in to x (its left edge, in screen pixels), facing the way it goes.
-func _lib_walk(s: TextureRect, to_x: float) -> void:
-	s.flip_h = to_x < s.position.x
-	_lib_play("walk")
+## Walks a stand-in to x (its left edge, in screen pixels), facing the way it goes.
+func _walk(actor: Dictionary, s: TextureRect, to_x: float) -> void:
+	s.flip_h = (to_x < s.position.x) != actor["faces_left"]
+	_play(actor, "walk")
 	var t := create_tween()
 	t.tween_property(s, "position:x", to_x, absf(to_x - s.position.x) / WALK_SPEED)
 	await t.finished
 	s.flip_h = false
+
+
+## The walk is over: removes the stand-in and shows the character in its spot.
+func _end_stand_in(actor: Dictionary, s: TextureRect) -> void:
+	s.queue_free()
+	actor["sprite"].visible = true
+	_play(actor, "idle")
 
 
 ## A nameplate border: a crisp 2 px line round a dark, slightly see-through box.
@@ -671,41 +930,68 @@ func _enemy_unit(e: Enemy, index: int) -> Dictionary:
 	root.add_theme_constant_override("separation", 4)
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	root.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	root.gui_input.connect(_on_card_input.bind(index))
-	var tip: Array = []
-	if _resist_text(e) != "":
-		tip.append(_resist_text(e))
-	if e.blurb != "":
-		tip.append(e.blurb)
-	root.tooltip_text = "\n".join(PackedStringArray(tip))
+	root.gui_input.connect(_on_card_input.bind(index))  # its tooltip is set by _update_unit()
 
 	var marker := _sheet_rect(TARGET_MARKER, 4)
 	marker.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	root.add_child(marker)
 	_animate_frames(marker, 4, 0.6, 0)  # loops for the whole fight; _refresh() hides it
 
-	var u := _nameplate(e.display_name, e.color.lightened(0.3), 240 if e.is_boss else 200, e.max_hp, e.hp)
-	# A crown for a boss; a sword on the front enemy (the only one Strike reaches).
-	if e.is_boss:
-		var crown := UI.icon("icons/boss_crown.png")
+	var u := _nameplate(e.display_name, e.color.lightened(0.3), 240 if e.is_boss or e.is_elite else 200, e.max_hp, e.hp)
+	# A crown for a boss (silver for an elite); a sword on the front enemy (the only one Strike reaches).
+	if e.is_boss or e.is_elite:
+		var crown := UI.icon("icons/boss_crown.png" if e.is_boss else "icons/boss_crown.png#c8d0e0")
 		u["name_row"].add_child(crown)
 		u["name_row"].move_child(crown, 0)
 	var front_icon := UI.icon("icons/sword.png")
 	u["name_row"].add_child(front_icon)
-	var intent := UI.label("", 14, UI.INK.lightened(0.25))
-	u["col"].add_child(intent)
+	# Info row: its next move as an icon and a number (Slay the Spire style),
+	# then small chips for its statuses and weaknesses (see _update_unit()).
+	var info := HBoxContainer.new()
+	info.add_theme_constant_override("separation", 4)
+	info.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var intent_icon := TextureRect.new()
+	intent_icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	intent_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	info.add_child(intent_icon)
+	var intent := UI.nowrap(UI.label("", 18, UI.INK.lightened(0.25)))
+	intent.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	info.add_child(intent)
+	var gap := Control.new()
+	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	info.add_child(gap)
+	var chips := HBoxContainer.new()
+	chips.add_theme_constant_override("separation", 6)
+	chips.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chips.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	info.add_child(chips)
+	u["col"].add_child(info)
+	u["intent_icon"] = intent_icon
+	u["chips"] = chips
 	root.add_child(u["box"])
 
 	var sprite: Control
-	var path: String = "%senemies/%s.png" % [UI.SPRITES, e.id]
+	var actor := _enemy_actor(e)
+	var path: String = "%senemies/%s.png" % [UI.SPRITES, e.art]
 	if e.is_boss:
 		path = "%sbosses/boss_%s.png" % [UI.SPRITES, e.id]
-	if ResourceLoader.exists(path):
+	if not actor.is_empty():
+		# Animated: a slot like the librarian's, starting ENEMY_HEAD rows down
+		# its frame so the nameplate sits just above its head.
+		var frame: float = actor["sprite"].size.x / STAGE_PX
+		var head: float = roundf(frame * ENEMY_HEAD / 64.0)
+		sprite = Control.new()
+		sprite.custom_minimum_size = Vector2(frame, frame - head) * STAGE_PX
+		actor["sprite"].position.y = -head * STAGE_PX
+		sprite.add_child(actor["sprite"])
+	elif ResourceLoader.exists(path):
 		var tr := TextureRect.new()
 		tr.texture = load(path)
 		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		tr.custom_minimum_size = tr.texture.get_size() * STAGE_PX
+		tr.self_modulate = e.tint  # self_modulate, so hit flashes (modulate) keep the tint
 		sprite = tr
 	else:
 		# No sprite yet (e.g. a boss before its art is added): a box in its colour.
@@ -717,6 +1003,7 @@ func _enemy_unit(e: Enemy, index: int) -> Dictionary:
 	sprite.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(sprite)
 
+	u["actor"] = actor  # {} for an enemy without animations
 	u["root"] = root
 	u["marker"] = marker
 	u["front_icon"] = front_icon
@@ -724,6 +1011,34 @@ func _enemy_unit(e: Enemy, index: int) -> Dictionary:
 	u["sprite"] = sprite
 	u["gone"] = false  # true once it has faded out after dying
 	return u
+
+
+## An enemy's animations, from whichever sheets in assets/sprites/enemy_anims/
+## exist for it (<id>_<name>.png, or boss_<id>_<name>.png for a boss; see
+## ENEMY_ANIMS), already playing idle. An enemy with "art" in its data uses
+## that enemy's sheets, tinted. Returns {} if it has no idle sheet: it then
+## keeps its still sprite.
+func _enemy_actor(e: Enemy) -> Dictionary:
+	var sheets := {}
+	var prefix: String = "boss_" if e.is_boss else ""
+	for anim in ENEMY_ANIMS:
+		var path := "%senemy_anims/%s%s_%s.png" % [UI.SPRITES, prefix, e.art, anim]
+		if ResourceLoader.exists(path):
+			sheets[anim] = [load(path), ENEMY_ANIMS[anim][0], ENEMY_ANIMS[anim][1]]
+	if not sheets.has("idle"):
+		return {}
+	var atlas := AtlasTexture.new()
+	var s := TextureRect.new()
+	s.texture = atlas
+	s.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	s.stretch_mode = TextureRect.STRETCH_SCALE
+	s.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var frame: float = sheets["idle"][0].get_height()  # frames are square
+	s.size = Vector2(frame, frame) * STAGE_PX
+	s.self_modulate = e.tint  # self_modulate, so hit flashes (modulate) keep the tint
+	var actor := _actor(sheets, s, atlas, true)
+	_play(actor, "idle")
+	return actor
 
 
 ## Brings one enemy's nameplate up to date: HP (the bar slides down), next
@@ -740,13 +1055,92 @@ func _update_unit(e: Enemy, u: Dictionary, targeted: bool, front: bool) -> void:
 			fade.tween_interval(0.4)  # let the "deleted" effect play first
 			fade.tween_property(u["root"], "modulate:a", 0.0, 0.4)
 		return
-	var text: String = "Next: " + e.intent_text()
+	var view: Array = _intent_view(e)
+	u["intent_icon"].texture = view[0]
+	u["intent"].text = view[1]
+	# Chips: statuses first (block, attack buff), then weaknesses / resistances.
+	UI.clear(u["chips"])
 	if e.block > 0:
-		text += "\nBlock %d" % e.block
-	u["intent"].text = text
+		u["chips"].add_child(_chip("icons/shield.png", str(e.block), UI.PAPER))
+	if e.attack_bonus > 0:
+		u["chips"].add_child(_chip("icons/sword.png", "+%d" % e.attack_bonus, UI.GOLD))
+	for dtype in e.resist:
+		var m: float = float(e.resist[dtype])
+		if m != 1.0:
+			u["chips"].add_child(_chip(DTYPE_ICONS[dtype], "x%s" % m, UI.GOOD if m > 1.0 else UI.MUTED))
+	u["root"].tooltip_text = _enemy_tooltip(e)
 	u["box"].add_theme_stylebox_override("panel", plate_target if targeted else plate_normal)
 	u["marker"].modulate.a = 1.0 if targeted else 0.0  # hidden, but keeps its space
 	u["front_icon"].visible = front and not e.is_boss
+
+
+## An enemy's next move as [icon, short text], e.g. [sword, "3x2"], for the
+## info row of its nameplate. The full description is in its tooltip.
+func _intent_view(e: Enemy) -> Array:
+	var m: Dictionary = e.intent
+	var value: int = int(m.get("value", 0))
+	match str(m.get("kind", "attack")):
+		"attack":
+			var hits: int = int(m.get("hits", 1))
+			var text := str(value + e.attack_bonus) if hits == 1 else "%dx%d" % [value + e.attack_bonus, hits]
+			if m.has("miss"):
+				text += "?"  # it might miss
+			return [UI.tex("icons/sword.png"), text]
+		"steal_ink":
+			return [UI.tex("icons/ink_drop.png"), "%d -%d" % [value + e.attack_bonus, int(m.get("ink", 1))]]
+		"block":
+			return [UI.tex("icons/shield.png"), str(value)]
+		"heal":
+			return [UI.tex("icons/heart.png"), "+%d" % value]
+		"burn":
+			return [UI.tex("icons/smog.png"), "%dx%d" % [value, int(m.get("turns", 1))]]
+		"buff":
+			return [_power_up_icon(), "+%d" % value]
+		"charge":
+			return [UI.tex("icons/hyperbole.png"), "!!"]
+	return [null, "?"]
+
+
+## The first frame of the power-up effect (red-orange up arrows), as a 32 px icon.
+func _power_up_icon() -> Texture2D:
+	var a := AtlasTexture.new()
+	a.atlas = POWER_UP
+	a.region = Rect2(0, 0, 32, 32)
+	return a
+
+
+## A small icon + number chip for a nameplate (1x icons, to keep it compact).
+func _chip(icon_path: String, text: String, color: Color) -> HBoxContainer:
+	var chip := HBoxContainer.new()
+	chip.add_theme_constant_override("separation", 2)
+	chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chip.add_child(UI.icon(icon_path, 1))
+	var label := UI.nowrap(UI.label(text, 14, color))
+	label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	chip.add_child(label)
+	return chip
+
+
+## The tooltip when hovering over an enemy: its next move in full, what its
+## statuses do, its weaknesses and resistances, and its description.
+func _enemy_tooltip(e: Enemy) -> String:
+	var lines: Array = ["Next: " + e.intent_text()]
+	if e.is_elite:
+		lines.append("Elite: beat it for extra coins and a relic.")
+	lines.append("Its hits have a %d%% chance to be critical (x%s)." % [roundi(enemy_crit_chance * 100), CRIT_MULT])
+	if e.block > 0:
+		lines.append("Block %d: soaks up that much of your next damage." % e.block)
+	if e.attack_bonus > 0:
+		lines.append("Powered up: its attacks deal +%d." % e.attack_bonus)
+	for dtype in e.resist:
+		var m: float = float(e.resist[dtype])
+		if m > 1.0:
+			lines.append("Weak to %s: takes x%s damage." % [dtype, m])
+		elif m < 1.0:
+			lines.append("Resists %s: takes x%s damage." % [dtype, m])
+	if e.blurb != "":
+		lines.append(e.blurb)
+	return "\n".join(PackedStringArray(lines))
 
 
 ## Sets a bar's maximum and slides it to `value`, so HP visibly drains.
@@ -754,23 +1148,6 @@ func _set_bar(bar: ProgressBar, max_value: float, value: float) -> void:
 	bar.max_value = max_value
 	if not is_equal_approx(bar.value, value):
 		bar.create_tween().tween_property(bar, "value", value, 0.35).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-
-
-## Turns an enemy's resistances into text, e.g. "Resists melee. Weak to ranged".
-func _resist_text(e: Enemy) -> String:
-	var resists: Array = []
-	var weak: Array = []
-	for dtype in e.resist:
-		if float(e.resist[dtype]) < 1.0:
-			resists.append(dtype)
-		elif float(e.resist[dtype]) > 1.0:
-			weak.append(dtype)
-	var parts: Array = []
-	if resists.size() > 0:
-		parts.append("Resists " + ", ".join(PackedStringArray(resists)))
-	if weak.size() > 0:
-		parts.append("Weak to " + ", ".join(PackedStringArray(weak)))
-	return ". ".join(PackedStringArray(parts))
 
 
 ## Adds a line to the combat log at the bottom. Supports BBCode colours,
@@ -852,9 +1229,9 @@ func _all_dead() -> bool:
 func _on_action(id: String) -> void:
 	if busy or finished_fight:
 		return
-	if id == "potion":
+	if GameData.POTIONS.has(id):
 		_show_menu("")
-		_drink_potion()
+		_drink(id)
 		return  # free action: the turn continues
 	var cost: int = _cost(id)
 	if ink < cost:
@@ -863,6 +1240,7 @@ func _on_action(id: String) -> void:
 	ink -= cost
 	if GameData.SPELLS.has(id):
 		stats["spells_cast"] += 1
+		free_spell_used = true
 		_explain_spell(id)
 
 	# Lock input while the animation plays (_refresh() greys the buttons out);
@@ -881,48 +1259,47 @@ func _on_action(id: String) -> void:
 		"strike":
 			var e: Enemy = enemies[_front()]
 			var mult: float = _take_hyperbole()
-			var s := _lib_stand_in()
+			var s := _stand_in(lib)
 			var home_x: float = s.position.x
 			# Stop left of the enemy, close enough that the blade's tip (column 60
 			# of her 64 px frame) reaches about 40 px into its sprite.
 			var body_left: float = _body(e).global_position.x - global_position.x
-			await _lib_walk(s, body_left - s.size.x * 0.73)
-			_lib_play("sword")
-			await _lib_impact("sword")
-			_hit(e, STRIKE_DMG + GameState.damage_bonus, "melee", mult, "Strike")
-			await _lib_rest("sword")
-			await _lib_walk(s, home_x)
-			s.queue_free()
-			lib_sprite.visible = true
-			_lib_play("idle")
+			await _walk(lib, s, body_left - s.size.x * 0.73)
+			_play(lib, "sword")
+			await _impact(lib, "sword")
+			_hit(e, _strike_dmg(), "melee", mult, "Strike")
+			await _rest(lib, "sword")
+			await _walk(lib, s, home_x)
+			_end_stand_in(lib, s)
 		# Ranged: she draws her bow; the ink arrow leaves it on the release frame
 		# and flies to whichever enemy is targeted.
 		"shoot":
 			var e: Enemy = enemies[target]
-			_lib_play("bow")
-			await _lib_impact("bow")
+			_play(lib, "bow")
+			await _impact(lib,"bow")
 			var from := _center_of(portrait) + LIB_HAND * STAGE_PX
 			var to := _center_of(_body(e))
 			var arrow := _sprite(INK_ARROW, from)
 			arrow.rotation = (to - from).angle()  # the art points right, so this aims it
 			await _move(arrow, to, 0.25)
 			arrow.queue_free()
-			_hit(e, SHOOT_DMG + GameState.damage_bonus, "ranged", _take_hyperbole(), "Shoot")
+			_hit(e, SHOOT_DMG + _dmg_bonus(), "ranged", _take_hyperbole(), "Shoot")
 		# Defend: block this turn and get some Ink back. A bookmark shield shimmers.
 		"bookmark":
 			block += BOOKMARK_BLOCK
 			ink = mini(GameState.max_ink, ink + BOOKMARK_INK)
 			_log("You mark your place and brace. Block %d, +%d Ink." % [BOOKMARK_BLOCK, BOOKMARK_INK])
-			_lib_play("defend")
+			_play(lib, "defend")
 			_flash(portrait, Color(2, 2, 2))  # white glow: bracing
 			await _burst(BOOKMARK_SHIELD, 4, _center_of(portrait), 0.5)
 		# Free action: doubles the next attack, costs a little HP.
 		"hyperbole":
 			hyperbole = true
-			GameState.hp = maxi(1, GameState.hp - HYPERBOLE_HP_COST)
-			_log("You exaggerate wildly. Your next attack will be TWICE as strong. (-%d HP)" % HYPERBOLE_HP_COST)
-			_lib_play("cast")
-			await _lib_impact("cast")
+			var hp_cost: int = _v(HYPERBOLE_HP_COST, id)
+			GameState.hp = maxi(1, GameState.hp - hp_cost)
+			_log("You exaggerate wildly. Your next attack will be TWICE as strong." + (" (-%d HP)" % hp_cost if hp_cost > 0 else ""))
+			_play(lib, "cast")
+			await _impact(lib,"cast")
 			_flash(portrait, Color(2.5, 2, 0.6))  # gold glow: powered up
 			await _burst(HYPERBOLE_BURST, 6, _center_of(portrait), 0.45)
 			busy = false
@@ -932,10 +1309,10 @@ func _on_action(id: String) -> void:
 		"alliteration":
 			var e: Enemy = enemies[target]
 			var mult: float = _take_hyperbole()
-			var dmg: int = ALLITERATION_DMG + int(GameState.damage_bonus * 0.5)
-			_lib_play("cast")
-			await _lib_impact("cast")
-			for _i in 3:
+			var dmg: int = ALLITERATION_DMG + _spell_bonus()
+			_play(lib, "cast")
+			await _impact(lib,"cast")
+			for _i in _v(ALLITERATION_HITS, id):
 				if not e.is_alive():
 					break
 				var glyph := _sprite(ALLITERATION_GLYPH, _center_of(portrait) + LIB_HAND * STAGE_PX, 4)
@@ -947,14 +1324,14 @@ func _on_action(id: String) -> void:
 		# like a palindrome. The art is mirror-symmetrical, so it never needs flipping.
 		"palindrome":
 			var mult: float = _take_hyperbole()
-			var dmg: int = PALINDROME_DMG + int(GameState.damage_bonus * 0.5)
+			var dmg: int = _v(PALINDROME_DMG, id) + _spell_bonus()
 			var order: Array = []
 			for i in range(enemies.size() - 1, -1, -1):
 				order.append(i)
 			for i in enemies.size():
 				order.append(i)
-			_lib_play("cast")
-			await _lib_impact("cast")
+			_play(lib, "cast")
+			await _impact(lib,"cast")
 			var wave := _sprite(PALINDROME_WAVE, _center_of(portrait) + LIB_HAND * STAGE_PX)
 			for i in order:
 				if not enemies[i].is_alive():
@@ -966,23 +1343,95 @@ func _on_action(id: String) -> void:
 		"recite":
 			_start_recite()
 			return  # the typing challenge ends the turn when it closes
+		# One loud word: the book bursts open over the target with a BOOM.
+		"onomatopoeia":
+			var e: Enemy = enemies[target]
+			var mult: float = _take_hyperbole()
+			_play(lib, "cast")
+			await _impact(lib, "cast")
+			_burst(RECITE_BLAST, 6, _center_of(_body(e)), 0.4)
+			_damage_popup("BOOM!", _body(e), UI.GOLD, 30, 70)
+			_hit(e, _v(ONOMATOPOEIA_DMG, id) + _spell_bonus(), "literature", mult, "Onomatopoeia")
+		# "I am a fortress": block, like Bookmark but more and with no Ink back.
+		"metaphor":
+			var gain: int = _v(METAPHOR_BLOCK, id)
+			block += gain
+			_log("'I am a fortress.' You gain %d block." % gain)
+			_play(lib, "cast")
+			await _impact(lib, "cast")
+			_flash(portrait, Color(2, 2, 2))
+			await _burst(BOOKMARK_SHIELD, 4, _center_of(portrait), 0.5)
+		# The target's own attack turns on it.
+		"irony":
+			var e: Enemy = enemies[target]
+			var mult: float = _take_hyperbole()
+			var dmg: int = _irony_dmg(e)
+			_play(lib, "cast")
+			await _impact(lib, "cast")
+			await _burst(GLITCH_HIT, 5, _center_of(_body(e)), 0.3)
+			_hit(e, dmg, "literature", mult, "Irony")
+		# Marks the target; the hit lands at the start of the next turn (_enemy_turn()).
+		"foreshadowing":
+			var e: Enemy = enemies[target]
+			foreshadow.append([e, _v(FORESHADOW_DMG, id) + _spell_bonus(), _take_hyperbole()])
+			_log("You hint at what is coming for %s. It will land next turn." % e.display_name)
+			_play(lib, "cast")
+			await _impact(lib, "cast")
+			await _burst(TARGET_MARKER, 4, _center_of(_body(e)), 0.5)
+		# The books reach out and mend her.
+		"personification":
+			var heal: int = mini(GameState.max_hp - GameState.hp, _v(PERSONIFICATION_HEAL, id))
+			GameState.hp += heal
+			_log("[color=#%s]Your books whisper and mend you: +%d HP.[/color]" % [UI.GOOD.to_html(false), heal])
+			_play(lib, "cast")
+			await _impact(lib, "cast")
+			_flash(portrait, Color(1, 2.5, 1))
+			_damage_popup("+%d" % heal, portrait, UI.GOOD)
+			await _burst(HEAL_SPARKLE, 5, _center_of(portrait), 0.5)
 	_after_player_action()
 
 
-## Free action: drinks a health potion from the bag (GameState.potions).
-## Heals up to the potion's value without going over max HP.
-func _drink_potion() -> void:
-	if GameState.potions <= 0 or GameState.hp >= GameState.max_hp:
+## Free action: drinks (or throws) a potion from the bag (GameState.potions).
+## Each branch is one potion in GameData.POTIONS.
+func _drink(id: String) -> void:
+	if int(GameState.potions.get(id, 0)) <= 0 or (id == "potion" and GameState.hp >= GameState.max_hp):
 		return
-	GameState.potions -= 1
-	var heal: int = mini(GameState.max_hp - GameState.hp, int(GameData.SHOP_ITEMS["potion"]["value"]))
-	GameState.hp += heal
-	_log("[color=#%s]You drink a health potion: +%d HP.[/color]" % [UI.GOOD.to_html(false), heal])
-	_lib_play("drink")
-	_flash(portrait, Color(1, 2.5, 1))  # green glow: healed
-	_burst(HEAL_SPARKLE, 5, _center_of(portrait), 0.5)
-	_damage_popup("+%d" % heal, portrait, UI.GOOD)
+	GameState.potions[id] -= 1
+	var value: int = int(GameData.POTIONS[id]["value"])
+	var good: String = UI.GOOD.to_html(false)
+	_play(lib, "drink")
+	match id:
+		"potion":
+			var heal: int = mini(GameState.max_hp - GameState.hp, _potion_heal())
+			GameState.hp += heal
+			_log("[color=#%s]You drink a health potion: +%d HP.[/color]" % [good, heal])
+			_flash(portrait, Color(1, 2.5, 1))  # green glow: healed
+			_burst(HEAL_SPARKLE, 5, _center_of(portrait), 0.5)
+			_damage_popup("+%d" % heal, portrait, UI.GOOD)
+		"ink_tonic":
+			var gain: int = mini(GameState.max_ink - ink, value)
+			ink += gain
+			_log("[color=#%s]You drink an Ink Tonic: +%d Ink.[/color]" % [good, gain])
+			_flash(portrait, Color(1, 2, 2.5))  # cyan glow: Ink
+			_damage_popup("+%d Ink" % gain, portrait, UI.AI)
+		"iron_gall":
+			block += value
+			_log("[color=#%s]You drink an Iron-Gall Draught: +%d block.[/color]" % [good, value])
+			_flash(portrait, Color(2, 2, 2))
+			_burst(BOOKMARK_SHIELD, 4, _center_of(portrait), 0.5)
+		"lamp_oil":
+			_log("You throw the lamp oil. It catches.")
+			for e in enemies:
+				_hit(e, value, "ranged", 1.0, "Lamp Oil")
+		"coffee":
+			fight_bonus += value
+			_log("[color=#%s]You drink a Strong Coffee: +%d damage on every attack this fight.[/color]" % [good, value])
+			_flash(portrait, Color(2.5, 2, 0.6))
+			_burst(POWER_UP, 5, _center_of(portrait), 0.5)
 	_refresh()
+	if _all_dead():  # the lamp oil finished them off
+		busy = true
+		_win()
 
 
 ## Returns 2.0 if Hyperbole is active (and uses it up), otherwise 1.0.
@@ -1013,8 +1462,9 @@ func _explain_spell(id: String) -> void:
 func _hit(e: Enemy, base: int, damage_type: String, mult: float, source: String) -> int:
 	if not e.is_alive():
 		return 0
-	var type_mult: float = e.damage_multiplier(damage_type)
-	var dmg: int = int(round(float(base) * mult * type_mult))
+	var type_mult: float = _type_mult(e, damage_type)
+	var crit: bool = randf() < GameState.crit_chance
+	var dmg: int = int(round(float(base) * mult * type_mult * (CRIT_MULT if crit else 1.0)))
 	var absorbed: int = mini(e.block, dmg)
 	e.block -= absorbed
 	dmg -= absorbed
@@ -1022,10 +1472,12 @@ func _hit(e: Enemy, base: int, damage_type: String, mult: float, source: String)
 	stats["dmg_" + damage_type] += dmg
 
 	var note: String = ""
+	if crit:
+		note = " [color=#%s](critical hit!)[/color]" % UI.GOLD.to_html(false)
 	if type_mult < 1.0:
-		note = " [color=#%s](resisted)[/color]" % UI.MUTED.to_html(false)
+		note += " [color=#%s](resisted)[/color]" % UI.MUTED.to_html(false)
 	elif type_mult > 1.0:
-		note = " [color=#%s](weak spot!)[/color]" % UI.GOOD.to_html(false)
+		note += " [color=#%s](weak spot!)[/color]" % UI.GOOD.to_html(false)
 	if absorbed > 0:
 		note += " [color=#%s](%d blocked)[/color]" % [UI.MUTED.to_html(false), absorbed]
 	_log("%s hits %s for %d.%s" % [source, e.display_name, dmg, note])
@@ -1033,8 +1485,25 @@ func _hit(e: Enemy, base: int, damage_type: String, mult: float, source: String)
 	# Every player hit: an ink splatter on the enemy, a floating number, and its
 	# HP bar slides down (_refresh()), hit by hit for multi-hit spells.
 	var body := _body(e)
+	var big: bool = dmg >= BIG_HIT or not e.is_alive() or crit
 	_burst(INK_HIT, 5, _center_of(body), 0.3)
-	_damage_popup(str(dmg), body, UI.GOOD)
+	_flash(body, Color(2.5, 2.5, 2.5))
+	if crit:
+		_damage_popup("%d!" % dmg, body, UI.GOLD, 42)
+	else:
+		_damage_popup(str(dmg), body, UI.GOOD, 38 if big else 26)
+	if type_mult > 1.0:
+		_damage_popup("WEAK!", body, UI.GOOD, 20, 34)
+	elif type_mult < 1.0:
+		_damage_popup("RESIST", body, UI.MUTED, 20, 34)
+	if absorbed > 0:
+		_damage_popup("BLOCKED %d" % absorbed, body, UI.MUTED, 18, 60)
+	if big:  # a big hit or a killing blow lands with weight
+		_hit_stop(0.07)
+		_shake_screen(6.0)
+	var actor: Dictionary = units[enemies.find(e)]["actor"]
+	if e.is_alive() and _has_anim(actor, "hurt"):
+		_play(actor, "hurt")  # a dead one breaks apart and fades instead
 
 	if not e.is_alive():
 		if e.is_boss:
@@ -1042,6 +1511,9 @@ func _hit(e: Enemy, base: int, damage_type: String, mult: float, source: String)
 			_log("[color=#%s][b]%s[/b]: \"%s\"[/color]" % [e.color.to_html(false), e.display_name, data["defeat"]])
 		_log("[color=#%s]%s has been deleted.[/color]" % [UI.GOOD.to_html(false), e.display_name])
 		_burst(DELETED, 6, _center_of(body), 0.6)  # it breaks apart into pixels, then fades
+		if GameState.has_relic("red_pen"):
+			ink = mini(GameState.max_ink, ink + RED_PEN_INK)
+			_log("Red Pen: +%d Ink." % RED_PEN_INK)
 	_refresh()
 	return dmg
 
@@ -1065,7 +1537,7 @@ func _on_recite_done(accuracy: float, quote: Dictionary) -> void:
 	# busy stays true through the blast; the enemy turn unlocks input afterwards.
 	stats["recite_attempts"] += 1
 	stats["recite_total"] += accuracy
-	var dmg: float = float(RECITE_DMG + GameState.damage_bonus) * accuracy
+	var dmg: float = float(_v(RECITE_DMG, "recite") + _dmg_bonus()) * accuracy
 	if accuracy >= 0.98:
 		dmg *= 1.25
 		_log("[color=#%s]A perfect recital![/color]" % UI.GOOD.to_html(false))
@@ -1075,8 +1547,8 @@ func _on_recite_done(accuracy: float, quote: Dictionary) -> void:
 	# She casts from the dictionary, then the book bursts open over the target;
 	# damage lands as the pages fly out.
 	var e: Enemy = enemies[target]
-	_lib_play("cast")
-	await _lib_impact("cast")
+	_play(lib, "cast")
+	await _impact(lib,"cast")
 	_burst(RECITE_BLAST, 6, _center_of(_body(e)), 0.5)
 	await get_tree().create_timer(0.2).timeout
 	_hit(e, int(round(dmg)), "literature", _take_hyperbole(), "Recite")
@@ -1109,7 +1581,17 @@ func _enemy_turn() -> void:
 				_lose()
 				return
 
-	# Start of the player's next turn: block resets to the player's armour.
+	# Start of the player's next turn: Foreshadowing lands, then block resets
+	# to the player's armour.
+	for f in foreshadow:
+		if f[0].is_alive():
+			_log("What you foreshadowed comes to pass.")
+			_hit(f[0], f[1], "literature", f[2], "Foreshadowing")
+			await get_tree().create_timer(0.3).timeout
+	foreshadow.clear()
+	if _all_dead():
+		_win()
+		return
 	block = GameState.armour
 	turn += 1
 	if burn_turns > 0:
@@ -1119,7 +1601,7 @@ func _enemy_turn() -> void:
 		if GameState.hp <= 0:
 			_lose()
 			return
-	ink = mini(GameState.max_ink, ink + GameState.INK_PER_TURN)
+	ink = mini(GameState.max_ink, ink + GameState.ink_per_turn)
 	for e in enemies:
 		if e.is_alive():
 			e.choose_intent()
@@ -1136,22 +1618,51 @@ func _enemy_act(e: Enemy) -> void:
 	var move_name: String = m.get("name", "???")
 	var value: int = int(m.get("value", 0))
 	var at: Vector2 = _center_of(_body(e))  # where this enemy's effects play
+	var actor: Dictionary = units[enemies.find(e)]["actor"]  # {} if it has no animations
 	match str(m.get("kind", "attack")):
+		# Melee: if it can walk, it walks over to the librarian (like her Strike),
+		# attacks, and every hit of the move lands from the impact frame on.
 		"attack":
-			for _i in int(m.get("hits", 1)):
+			var s: TextureRect = null
+			var home_x := 0.0
+			if _has_anim(actor, "walk"):
+				s = _stand_in(actor)
+				home_x = s.position.x
+				# Stop with its reach (the lunge goes to the frame's left edge)
+				# just touching her body (columns 22-41 of her 64 px frame).
+				var her_right: float = lib_sprite.global_position.x - global_position.x + 42 * STAGE_PX
+				await _walk(actor, s, her_right - 6)
+			if _has_anim(actor, "attack"):
+				_play(actor, "attack")
+				await _impact(actor, "attack")
+			for i in int(m.get("hits", 1)):
+				if i > 0:
+					await get_tree().create_timer(0.15).timeout  # quick follow-up hits
 				if randf() < float(m.get("miss", 0.0)):
 					_log("%s's %s misses: it confidently describes a librarian who isn't there." % [e.display_name, move_name])
 				else:
 					_hurt_player(value + e.attack_bonus, e, move_name)
+			if _has_anim(actor, "attack"):
+				await _rest(actor, "attack")
+			if s:
+				await _walk(actor, s, home_x)
+				_end_stand_in(actor, s)
 		"block":
 			e.block += value
 			_log("%s uses %s and gains %d block." % [e.display_name, move_name, value])
+			if _has_anim(actor, "block"):
+				_play(actor, "block")
 			_burst(ENEMY_SHIELD, 4, at, 0.4)
 		"heal":
 			e.hp = mini(e.max_hp, e.hp + value)
 			_log("%s uses %s and heals %d." % [e.display_name, move_name, value])
 			_burst(HEAL_SPARKLE, 5, at, 0.5)
+		# Steals Ink from where it stands (the Scraper's vacuum hose); the hit
+		# lands on the steal animation's impact frame.
 		"steal_ink":
+			if _has_anim(actor, "steal"):
+				_play(actor, "steal")
+				await _impact(actor, "steal")
 			_hurt_player(value + e.attack_bonus, e, move_name)
 			var stolen: int = mini(ink, int(m.get("ink", 1)))
 			ink -= stolen
@@ -1174,20 +1685,31 @@ func _enemy_act(e: Enemy) -> void:
 
 ## Deals damage to the player. The player's block absorbs it first.
 func _hurt_player(amount: int, e: Enemy, move_name: String) -> void:
+	var crit: bool = randf() < enemy_crit_chance
+	if crit:
+		amount = int(round(amount * CRIT_MULT))
 	var absorbed: int = mini(block, amount)
 	block -= absorbed
 	var dmg: int = amount - absorbed
 	GameState.hp = maxi(0, GameState.hp - dmg)
-	var note: String = ""
+	var note: String = " (critical hit!)" if crit else ""
 	if absorbed > 0:
-		note = " (%d blocked)" % absorbed
+		note += " (%d blocked)" % absorbed
 	_log("[color=#%s]%s's %s hits you for %d.%s[/color]" % [UI.INK.lightened(0.3).to_html(false), e.display_name, move_name, dmg, note])
 
 	# Enemy damage: she flinches, a red number floats up, her HP bars slide down.
-	_lib_play("hurt")
+	_play(lib, "hurt")
 	_flash(portrait, Color(2.5, 1, 1))
 	_burst(GLITCH_HIT, 5, _center_of(portrait), 0.3)
-	_damage_popup(str(dmg), portrait, UI.INK.lightened(0.3))
+	if crit:
+		_damage_popup("%d!" % dmg, portrait, UI.GOLD, 42)
+	else:
+		_damage_popup(str(dmg), portrait, UI.INK.lightened(0.3), 38 if dmg >= BIG_HIT else 26)
+	if absorbed > 0:
+		_damage_popup("BLOCKED %d" % absorbed, portrait, UI.MUTED, 18, 34)
+	if dmg >= BIG_HIT or crit:
+		_hit_stop(0.07)
+		_shake_screen(6.0)
 	_refresh()
 
 
@@ -1231,6 +1753,14 @@ func _win() -> void:
 	var coins: int = GameState.coins_for_floor(GameState.floor_num)
 	GameState.coins += coins
 	_log("[color=#%s][b]Floor cleared.[/b] +%d coins.[/color]" % [UI.GOOD.to_html(false), coins])
+	if GameState.room == "elite" or boss_id != "" or randf() < GameState.POTION_DROP_CHANCE:
+		GameState.potions["potion"] = int(GameState.potions.get("potion", 0)) + 1
+		_log("[color=#%s]You find a health potion among the scraps.[/color]" % UI.GOOD.to_html(false))
+	if GameState.has_relic("tea_flask"):
+		var heal: int = mini(GameState.max_hp - GameState.hp, TEA_FLASK_HEAL)
+		GameState.hp += heal
+		_log("[color=#%s]You sip your tea: +%d HP.[/color]" % [UI.GOOD.to_html(false), heal])
+		_refresh()
 	await get_tree().create_timer(1.6).timeout
 	won.emit(boss_id)
 

@@ -7,8 +7,9 @@ extends Control
 # moves to the next one when a screen says it's finished.
 #
 # The order of screens is:
-#   Title -> Intro cutscene -> Combat -> Shop -> Combat -> ...
-#   After a boss floor: Combat -> Boss fact -> Treasure room -> Combat -> ...
+#   Title -> Intro cutscene -> Map -> (the room picked) -> Map -> ...
+#   Rooms: Fight, Elite (-> its cache of relics), Shop, Reading room (rest),
+#   Event. Every 3rd floor is the boss: Combat -> Boss fact -> Treasure room.
 #   After the floor 15 boss: Boss fact -> Ending
 #   If the player dies in combat -> Game Over -> Title or a new run
 #
@@ -31,6 +32,9 @@ const ShopScreen := preload("res://scripts/ui/shop_screen.gd")
 const TreasureScreen := preload("res://scripts/ui/treasure_screen.gd")
 const FactScreen := preload("res://scripts/ui/fact_screen.gd")
 const GameOverScreen := preload("res://scripts/ui/game_over_screen.gd")
+const MapScreen := preload("res://scripts/ui/map_screen.gd")
+const RestScreen := preload("res://scripts/ui/rest_screen.gd")
+const EventScreen := preload("res://scripts/ui/event_screen.gd")
 
 # The screen that is showing right now, so we can remove it when swapping.
 var current: Control
@@ -82,8 +86,37 @@ func _on_start() -> void:
 	Analytics.log_event("run_start")
 	var s = IntroScreen.new()  # the story pages with an animated scene behind each
 	s.setup("The Librarian", GameData.INTRO_PAGES, "Enter the Tower")
-	s.finished.connect(show_combat)
+	s.finished.connect(show_map)
 	_swap(s, "title_tower")
+
+
+## Shows the map of the Tower; picking a room calls _enter_room().
+func show_map() -> void:
+	var s = MapScreen.new()
+	s.chosen.connect(_enter_room)
+	_swap(s, GameData.background_for_floor(GameState.next_floor()))
+
+
+## The player picked room i on the next floor: open it. Every room except a
+## fight comes back to the map when it's done.
+func _enter_room(i: int) -> void:
+	GameState.enter_room(i)
+	Analytics.log_event("map", {"floor": GameState.floor_num, "detail": GameState.room, "player_hp": GameState.hp})
+	match GameState.room:
+		"shop":
+			var shop = ShopScreen.new()
+			shop.finished.connect(show_map)
+			_swap(shop, "shop_stall")
+		"rest":
+			var rest = RestScreen.new()
+			rest.finished.connect(show_map)
+			_swap(rest, GameData.background_for_floor(GameState.floor_num))
+		"event":
+			var event = EventScreen.new()
+			event.finished.connect(show_map)
+			_swap(event, GameData.background_for_floor(GameState.floor_num))
+		_:  # fight, elite, boss
+			show_combat()
 
 
 ## Starts a fight on the current floor (GameState.floor_num).
@@ -107,8 +140,8 @@ func _on_combat_won(boss_id: String) -> void:
 		_after_floor()
 
 
-## After a floor (and any boss fact): show the ending if this was the last
-## floor, the treasure room after a boss, otherwise the shop.
+## After a fight (and any boss fact): show the ending if this was the last
+## floor, the treasure room after a boss or an elite, otherwise the map.
 func _after_floor() -> void:
 	if GameState.floor_num >= GameData.MAX_FLOOR:
 		Analytics.log_event("run_won", {"floor": GameState.floor_num, "player_hp": GameState.hp})
@@ -117,20 +150,12 @@ func _after_floor() -> void:
 		s.finished.connect(show_title)
 		_swap(s, "ending_library")
 		return
-	if GameData.is_boss_floor(GameState.floor_num):
+	if GameData.is_boss_floor(GameState.floor_num) or GameState.room == "elite":
 		var t = TreasureScreen.new()
-		t.finished.connect(_on_reward_done)
+		t.finished.connect(show_map)
 		_swap(t, "treasure_room")
 	else:
-		var shop = ShopScreen.new()
-		shop.finished.connect(_on_reward_done)
-		_swap(shop, "shop_stall")
-
-
-## The player left the shop or took a treasure: go up one floor and fight.
-func _on_reward_done() -> void:
-	GameState.floor_num += 1
-	show_combat()
+		show_map()
 
 
 ## The player's HP hit 0: log it for playtesting and show the game over screen.

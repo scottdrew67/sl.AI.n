@@ -9,7 +9,8 @@ extends Node
 # What gets logged (search the project for "Analytics.log_event" to see where):
 #   run_start  - a new run began
 #   fight      - a fight ended (turns, damage by type, typing accuracy, time)
-#   reward     - which upgrade the player picked
+#   map        - which room the player picked on the map
+#   shop_buy / shop_leave / treasure / rest / event - what the player chose there
 #   fact_read  - how many seconds the player spent on a boss fact screen
 #   run_won / run_lost - how the run ended
 #
