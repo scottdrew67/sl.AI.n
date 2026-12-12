@@ -47,10 +47,22 @@ static var _scaled: Dictionary = {}
 
 ## An image from assets/sprites, scaled up with hard pixels (2x by default).
 ## Example: UI.tex("icons/coin.png") -> a 32x32 coin.
+## A path ending in #rrggbb gives a one-colour copy in that colour, used as
+## stand-in art, e.g. UI.tex("icons/shield.png#c98fe0") -> a purple shield.
 static func tex(path: String, factor: int = SCALE) -> Texture2D:
 	var key := "%s@%d" % [path, factor]
 	if not _scaled.has(key):
-		var img: Image = load(SPRITES + path).get_image()
+		var parts := path.split("#")
+		var img: Image = load(SPRITES + parts[0]).get_image()
+		if parts.size() > 1:
+			if img.is_compressed():
+				img.decompress()
+			var tint := Color(parts[1])
+			for y in img.get_height():
+				for x in img.get_width():
+					var c := img.get_pixel(x, y)
+					var v: float = minf(1.0, c.get_luminance() * 1.5)  # brightened, so dark art still shows the colour
+					img.set_pixel(x, y, Color(tint.r * v, tint.g * v, tint.b * v, c.a))
 		img.resize(img.get_width() * factor, img.get_height() * factor, Image.INTERPOLATE_NEAREST)
 		_scaled[key] = ImageTexture.create_from_image(img)
 	return _scaled[key]
@@ -192,13 +204,53 @@ static func stats_row() -> HBoxContainer:
 	for stat in [
 		["icons/heart.png", "HP %d / %d" % [GameState.hp, GameState.max_hp]],
 		["icons/coin.png", "%d coins" % GameState.coins],
-		["icons/potion.png", "%d potions" % GameState.potions],
+		["icons/potion.png", "%d potions" % GameState.potion_total()],
 		["icons/ink_drop.png", "Max Ink %d" % GameState.max_ink],
 		["icons/sword.png", "Damage +%d" % GameState.damage_bonus],
 		["icons/shield.png", "Armour %d" % GameState.armour],
+		["icons/hyperbole.png", "Crit %d%%" % roundi(GameState.crit_chance * 100)],
 	]:
 		row.add_child(with_icon(stat[0], label(stat[1], 18, PAPER)))
 	return row
+
+
+## The player's relics, then their passive items (with "x2" when stacked),
+## as a row of icons; hover over one to see what it does.
+static func relic_row() -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 4)
+	for id in GameState.relics:
+		var r: Dictionary = GameData.RELICS[id]
+		row.add_child(_owned_icon(r["icon"], "%s: %s" % [r["name"], r["desc"]], 1))
+	var counts := {}
+	for id in GameState.items:
+		counts[id] = int(counts.get(id, 0)) + 1
+	for id in counts:
+		var it: Dictionary = GameData.ITEMS[id]
+		row.add_child(_owned_icon(it["icon"], "%s x%d: %s" % [it["name"], counts[id], it["desc"]], counts[id], 1))
+	return row
+
+
+## One icon in relic_row(): factor 2 for 16 px relic art, 1 for 32 px item art.
+static func _owned_icon(path: String, tip: String, count: int, factor: int = SCALE) -> Control:
+	var box := HBoxContainer.new()
+	box.add_theme_constant_override("separation", 0)
+	box.mouse_filter = Control.MOUSE_FILTER_STOP  # so it shows its tooltip
+	box.tooltip_text = tip
+	box.add_child(icon(path, factor))
+	if count > 1:
+		var n := nowrap(label("x%d" % count, 14, GOLD))
+		n.size_flags_vertical = Control.SIZE_SHRINK_END
+		box.add_child(n)
+	return box
+
+
+## Thinner padding on a button (the theme's is 12 px), for compact buttons.
+static func tighten(b: Button, pad: int) -> void:
+	for state in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+		var art: String = "pressed" if state == "hover_pressed" else state
+		b.add_theme_stylebox_override(state, frame(["ui/button_%s.png" % art, 8], pad))
 
 
 ## Wraps a control so it sits in the middle of the space it's given.

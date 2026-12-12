@@ -21,6 +21,10 @@ var display_name: String = ""
 var blurb: String = ""
 var color: Color = Color.WHITE
 var is_boss: bool = false
+var is_elite: bool = false
+# Whose sprites it uses (its own id unless the data says "art") and their tint.
+var art: String = ""
+var tint: Color = Color.WHITE
 # ---- Change during the fight ----
 var max_hp: int = 1
 var hp: int = 1
@@ -44,6 +48,8 @@ static func from_data(data: Dictionary, hp_scale: float, boss: bool) -> Enemy:
 	e.blurb = data.get("blurb", "")
 	e.color = Color(str(data["color"]))
 	e.is_boss = boss
+	e.art = data.get("art", e.id)
+	e.tint = Color(str(data.get("tint", "ffffff")))
 	e.max_hp = int(round(float(data["hp"]) * hp_scale))
 	e.hp = e.max_hp
 	e.resist = (data.get("resist", {}) as Dictionary).duplicate()
