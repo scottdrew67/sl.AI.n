@@ -388,8 +388,9 @@ const ROOMS := {
 	"rest": {"name": "Reading room", "icon": "icons/heart.png", "desc": "Rest to heal, or study to upgrade a spell."},
 	"event": {"name": "Event", "icon": "icons/recite.png", "desc": "Something strange. You'll have to make a choice."},
 }
-# How likely each room is in a floor's two random slots (each floor also has a fight).
-const ROOM_WEIGHTS := {"event": 3, "elite": 2, "shop": 2, "rest": 2}
+# How likely each room is in a floor's random slots (each floor also has a fight).
+# Shops aren't here: game_state.gd -> make_map() puts exactly one in each area.
+const ROOM_WEIGHTS := {"event": 3, "elite": 2, "rest": 2}
 # Resting heals this share of max HP.
 const REST_HEAL := 0.3
 

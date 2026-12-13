@@ -191,6 +191,8 @@ var free_spell_used: bool = false
 var foreshadow: Array = []
 # Extra damage for the rest of this fight (Strong Coffee).
 var fight_bonus: int = 0
+# What winning gave the player, as [icon, text] pairs; main.gd shows them on the reward screen.
+var rewards: Array = []
 var enemy_crit_chance: float = ENEMY_CRIT
 var start_msec: int = 0
 # Numbers collected during the fight for the playtest spreadsheet (see _record()).
@@ -1752,14 +1754,19 @@ func _win() -> void:
 		GameState.bosses_defeated.append(boss_id)
 	var coins: int = GameState.coins_for_floor(GameState.floor_num)
 	GameState.coins += coins
+	rewards.append(["icons/coin.png", "%d coins" % coins])
 	_log("[color=#%s][b]Floor cleared.[/b] +%d coins.[/color]" % [UI.GOOD.to_html(false), coins])
 	if GameState.room == "elite" or boss_id != "" or randf() < GameState.POTION_DROP_CHANCE:
 		GameState.potions["potion"] = int(GameState.potions.get("potion", 0)) + 1
 		_log("[color=#%s]You find a health potion among the scraps.[/color]" % UI.GOOD.to_html(false))
+		rewards.append([GameData.POTIONS["potion"]["icon"], "A health potion"])
 	if GameState.has_relic("tea_flask"):
 		var heal: int = mini(GameState.max_hp - GameState.hp, TEA_FLASK_HEAL)
 		GameState.hp += heal
 		_log("[color=#%s]You sip your tea: +%d HP.[/color]" % [UI.GOOD.to_html(false), heal])
+		rewards.append(["icons/heart.png", "+%d HP (Tea Flask)" % heal])
+	if boss_id != "" or GameState.room == "elite":
+		rewards.append(["icons/boss_crown.png", "A treasure room awaits" if boss_id != "" else "The elite's cache awaits"])
 		_refresh()
 	await get_tree().create_timer(1.6).timeout
 	won.emit(boss_id)
