@@ -35,6 +35,7 @@ const GameOverScreen := preload("res://scripts/ui/game_over_screen.gd")
 const MapScreen := preload("res://scripts/ui/map_screen.gd")
 const RestScreen := preload("res://scripts/ui/rest_screen.gd")
 const EventScreen := preload("res://scripts/ui/event_screen.gd")
+const RewardScreen := preload("res://scripts/ui/reward_screen.gd")
 
 # The screen that is showing right now, so we can remove it when swapping.
 var current: Control
@@ -131,6 +132,14 @@ func show_combat() -> void:
 ## boss_id is "" for normal floors, or e.g. "llama" after a boss, which first
 ## shows that boss's fact screen (the serious game element).
 func _on_combat_won(boss_id: String) -> void:
+	var r = RewardScreen.new()
+	r.setup(current.get("rewards") if current and current.get("rewards") != null else [])
+	r.finished.connect(_after_rewards.bind(boss_id))
+	_swap(r, GameData.background_for_floor(GameState.floor_num))
+
+
+## After the reward screen: a boss first shows its fact screen.
+func _after_rewards(boss_id: String) -> void:
 	if boss_id != "":
 		var f = FactScreen.new()
 		f.setup(boss_id)

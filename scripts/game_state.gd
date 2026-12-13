@@ -103,6 +103,15 @@ func coins_for_floor(n: int) -> int:
 ## beside it, so the route matters.
 func make_map() -> Array:
 	var rows: Array = []
+	# Exactly one shop per area, on one of its choice floors. The compulsory
+	# fights and the boss sit between areas, so two shops can never link.
+	var choice_floors: Dictionary = {}  # area -> its floors with a choice of rooms
+	for f in range(2, GameData.MAX_FLOOR + 1):
+		if not GameData.is_boss_floor(f) and not GameData.is_compulsory_fight(f):
+			choice_floors.get_or_add(GameData.area_index(f), []).append(f)
+	var shop_floors: Array = []
+	for area in choice_floors:
+		shop_floors.append(choice_floors[area].pick_random())
 	for f in range(1, GameData.MAX_FLOOR + 1):
 		var types: Array = ["fight"]
 		if GameData.is_boss_floor(f):
@@ -111,7 +120,9 @@ func make_map() -> Array:
 			var weights: Dictionary = GameData.ROOM_WEIGHTS.duplicate()
 			if GameData.area_index(f) == 0:
 				weights.erase("elite")
-			for _i in 2:
+			if shop_floors.has(f):
+				types.append("shop")
+			while types.size() < 3:
 				var pick: String = _weighted_pick(weights)
 				types.append(pick)
 				weights.erase(pick)
